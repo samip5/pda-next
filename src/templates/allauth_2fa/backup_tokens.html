@@ -1,7 +1,7 @@
-{% extends "allauth_2fa/2fa_base.html" %}
+{% extends "web/app/app_base.html" %}
 {% load i18n %}
 {% block app %}
-  <section class="bg-neutral-800 m-2 p-2 rounded-lg shadow">
+  <section class="bg-neutral-800 m-2 px-4 pt-4 pb-8 rounded-lg shadow border-1 border-neutral-700">
     <h2 class="text-2xl font-semibold mb-2">{% translate "Two-Factor Authentication Backup Tokens" %}</h2>
     {% if backup_tokens %}
       {% if reveal_tokens %}
@@ -25,7 +25,7 @@
     </form>
 
   </section>
-  <section class="bg-neutral-800 m-2 p-2 rounded-lg shadow">
+  <section class="bg-neutral-800 m-2 px-4 pt-4 pb-8 rounded-lg shadow border-1 border-neutral-700">
     <h2 class="text-2xl font-semibold mb-2">{% translate "Disable Two-Factor Authentication" %}</h2>
     <a class="btn btn-primary" href="{% url 'two-factor-remove' %}">Disable Two-Factor</a>
   </section>

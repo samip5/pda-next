@@ -1,16 +1,18 @@
 import logging
 import uuid
-from typing import Any
+import ipaddress
+import re
+from typing import Any, Dict, List
 
 from django.db.models import QuerySet
 from pydantic import ValidationError
 
 from apps.api.accounts.models import Account
 from apps.api.dns.client import PowerDNSError
-from apps.api.dns.models import Record, Zone
+from apps.api.dns.models import Record, Zone, record
 from apps.api.dns.services import PowerDNSService
 from apps.api.templates.models import ZoneTemplate, RecordTemplate
-
+from django.core.exceptions import ValidationError
 logger = logging.getLogger('pda')
 
 service = PowerDNSService()
@@ -26,6 +28,34 @@ def recordUpdateHelper(zone_name: str, oldRecord: Record, newRecord: Record):
 
     new_record_name = str(newRecord.name).replace("@", zone_name)
     old_record_name = str(oldRecord.name).replace("@", zone_name)
+
+    parsed_old_content = oldRecord.content
+    if oldRecord.record_type in ["CNAME", "NS"]:
+        if not parsed_old_content.endswith('.'):
+            parsed_old_content = f"{parsed_old_content}."
+            oldRecord.content = parsed_old_content
+    if oldRecord.record_type in ["TXT"]:
+        if not parsed_old_content.endswith('"'):
+            parsed_old_content = f'{parsed_old_content}"'
+            oldRecord.content = parsed_old_content
+        if not parsed_old_content.startswith('"'):
+            parsed_old_content = f'"{parsed_old_content}'
+            oldRecord.content = parsed_old_content
+
+    parsed_new_content = newRecord.content
+    if newRecord.record_type in ["CNAME", "NS"]:
+        if not parsed_new_content.endswith('.'):
+            parsed_new_content = f"{parsed_new_content}."
+            newRecord.content = parsed_new_content
+    if newRecord.record_type in ["TXT"]:
+        if not parsed_new_content.endswith('"'):
+            parsed_new_content = f'{parsed_new_content}"'
+            newRecord.content = parsed_new_content
+        if not parsed_new_content.startswith('"'):
+            parsed_new_content = f'"{parsed_new_content}'
+            newRecord.content = parsed_new_content
+
+    
     zone = get_zone(zone_name)
     if oldRecord.name == newRecord.name and oldRecord.record_type == newRecord.record_type:
         try:
@@ -58,18 +88,17 @@ def recordUpdateHelper(zone_name: str, oldRecord: Record, newRecord: Record):
     return Exception("Unable to update record(s)")
 
 
-zone_account = None
 
 def get_zones() -> list[Any] | QuerySet[Zone, Zone]:
     try:
         powerdns_zones = service.get_zones("localhost")
         for zone in powerdns_zones:
-            zone_account = None
             zone['nameservers'] = ["ns1.fuckmylife.fi"]
 
             if zone.get('nameservers') == '':
                 zone['nameservers'] = ["ns1.kapsi.fi"]
 
+            zone_account = None
             if _is_valid_uuid(zone.get('account', '')):
                 zone_account = Account.objects.filter(id=zone.get('account')).first()
 
@@ -103,7 +132,7 @@ def get_zone(zone_name: str) -> Zone:
 
     try:
         zone = service.get_zone(zone_name)
-
+        zone_account = None
         if _is_valid_uuid(zone.get('account', '')):
            zone_account = Account.objects.filter(id=zone.get('account')).first()
 
@@ -282,17 +311,102 @@ def delete_zone(zone_name: str):
         return False
 
 
+def get_dnssec_keys(zone_name: str):
+    try:
+        return service.get_dnssec_keys(zone_name)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
+def create_dnssec_key(zone_name: str):
+    try:
+        return service.create_dnssec_key(zone_name)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
+def delete_dnssec_key(zone_name: str, key_id: str):
+    try:
+        return service.delete_dnssec_key(zone_name, key_id)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
+DIGEST_TYPE_MAP = {
+    1: "SHA-1 (Deprecated)",
+    2: "SHA-256 (Recommended)",
+    3: "GOST R 34.11-94",
+    4: "SHA-384",
+}
+def parse_dnssec_keys(dnssec_keys: str):
+    processed_keys = []
+    keys_list = dnssec_keys if isinstance(dnssec_keys, list) else [dnssec_keys]
+
+    for key_data in keys_list:
+        key_data.pop("privatekey", None)
+        parsed_ds_records = []
+        for ds_string in key_data.get("ds", []):
+            parts = ds_string.split(" ")
+            if len(parts) >= 4:
+                digest_type_num = int(parts[2])
+                parsed_ds_records.append({
+                    "raw": ds_string,
+                    "key_tag": parts[0],
+                    "algorithm": parts[1],
+                    "digest_type": parts[2],
+                    "digest_type_name": DIGEST_TYPE_MAP.get(
+                        digest_type_num, "Unknown"
+                    ),
+                    "digest": parts[3],
+                })
+
+        # Attach the structured array back to the key object
+        key_data["parsed_ds"] = parsed_ds_records
+        processed_keys.append(key_data)
+    return processed_keys
+
+
+def get_zone_metadata(
+        zone_name: str,
+        metadata_kind:str = None
+):
+    try:
+        return service.get_zone_metadata(zone_name, metadata_kind)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
+def set_zone_metadata(
+        zone_name: str,
+        metadata: List[Any],
+        metadata_kind: str = None
+):
+    try:
+        return service.set_zone_metadata(zone_name, metadata, metadata_kind)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
+def delete_zone_metadata(zone_name: str, metadata_kind: str = None):
+    try:
+        return service.delete_zone_metadata(zone_name, metadata_kind)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
 def create_zone_from_template(zone: Zone, template: ZoneTemplate = None):
     template = ZoneTemplate.objects.filter(id=template).first()
     if not zone.name.endswith('.'):
         zone.name = f"{zone.name}."
-
+    zone_account_id = ""
+    if zone_account_id is not None:
+        zone_account_id = str(zone.account.id)
     try:
         if template is not None:
-            resp = service.create_zone(zone_name=zone.name, kind=template.kind, account=str(zone.account.id),
+            resp = service.create_zone(zone_name=zone.name, kind=template.kind, account=zone_account_id,
                             nameservers=['ns1.fuckmylife.fi.'])
         else:
-            resp = service.create_zone(zone_name=zone.name, kind=zone.kind, account=str(zone.account.id),
+            resp = service.create_zone(zone_name=zone.name, kind=zone.kind, account=zone_account_id,
                             nameservers=['ns1.example.com.'])
 
         if resp is not PowerDNSError and template is not None:
@@ -313,7 +427,7 @@ def create_zone_from_template(zone: Zone, template: ZoneTemplate = None):
 
 
 def create_record(zone: Zone, name: str, record_type: str, content: str, ttl: int=3600, disabled: bool=False):
-    record = Record(
+    _record = Record(
         zone=zone,
         name=name,
         record_type=record_type,
@@ -322,10 +436,105 @@ def create_record(zone: Zone, name: str, record_type: str, content: str, ttl: in
         disabled=disabled
     )
     logger.info(content)
+    parsed_content = content
+    if record_type in ["CNAME", "NS"]:
+        if not content.endswith('.'):
+            parsed_content = f"{content}."
+            _record.content = parsed_content
+    if record_type in ["TXT"]:
+        if not content.endswith('"'):
+            parsed_content = f'{content}"'
+            _record.content = parsed_content
+        if not content.startswith('"'):
+            parsed_content = f'"{content}'
+            _record.content = parsed_content
 
     try:
-        record.full_clean()
-        record.save()
-        service.create_record(zone.name, name, record_type, content, ttl)
+        _record.full_clean()
+        _record.save()
+        service.create_record(zone.name, name, record_type, parsed_content, ttl)
     except ValidationError as e:
         logger.error(e)
+
+def validate_ip_v4(value):
+    try:
+        ip = ipaddress.ip_address(value)
+        if ip.version != 4:
+            raise ValueError
+    except ValueError as e:
+        logger.error(e)
+        raise ValidationError("Invalid Ipv4 address.")
+
+def validate_ip_v6(value):
+    try:
+        ip = ipaddress.ip_address(value)
+        if ip.version != 6:
+            raise ValueError
+    except ValueError as e:
+        logger.error(e)
+        raise ValidationError("Invalid Ipv6 address.")
+
+def validate_domain(value):
+    domain_pattern = re.compile(
+        r'^(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.[A-Za-z0-9-]{1,63})*$'
+    )
+    try:
+        if not domain_pattern.match(value):
+            raise ValueError
+    except ValueError as e:
+        logger.error(e)
+        raise ValidationError("Invalid Domain name.")
+
+VALIDATORS = {
+    'A': validate_ip_v4,
+    'AAAA': validate_ip_v6,
+    'CNAME': validate_domain,
+    'NS': validate_domain,
+}
+
+def validate_record(_record: Record):
+    validator = VALIDATORS.get(_record.record_type.upper())
+    if validator:
+        validator(_record.content)
+    else:
+        pass
+
+TSIG_ALGORITHMS = ["hmac-md5", "hmac-sha1", "hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512"]
+def get_tsig_keys():
+    try:
+        return service.get_tsig_keys()
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
+def get_tsig_key(key_id: str):
+    try:
+        return service.get_tsig_key(key_id)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
+def create_tsig_key(name: str, key: str = None, algorithm: str = 'hmac-sha-256'):
+    if algorithm not in TSIG_ALGORITHMS:
+        raise ValueError(f"Algorithm must be one of {TSIG_ALGORITHMS}")
+    try:
+        return service.create_tsig_key(name, key, algorithm)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
+def edit_tsig_key(key_id: str, name: str, key: str = None, algorithm: str = 'hmac-sha-256'):
+    if algorithm not in TSIG_ALGORITHMS:
+        raise ValueError(f"Algorithm must be one of {TSIG_ALGORITHMS}")
+    try:
+        return service.edit_tsig_key(key_id, name, key, algorithm)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False
+
+def delete_tsig_key(key_id: str):
+    try:
+        return service.delete_tsig_key(key_id)
+    except PowerDNSError as e:
+        logger.error(e)
+        return False

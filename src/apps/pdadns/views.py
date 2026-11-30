@@ -7,9 +7,10 @@ from django.views.decorators.http import require_POST
 from rest_framework.exceptions import ValidationError
 from django.db.models import Q
 from apps.api.accounts.models import Account
-from apps.api.activity.helpers import addActivityLog
+from apps.api.activity.helpers import addActivityLog, mergeActivityDetails, getFieldDetails
 from apps.api.activity.models.activity import ActionType
-from apps.api.dns.helpers import recordUpdateHelper, get_zones, get_zone, get_records, delete_record
+from apps.api.dns.helpers import recordUpdateHelper, get_zones, get_zone, get_records, delete_record, create_record, \
+    validate_record
 from apps.api.dns.models import Zone, Record
 from apps.api.dns.services import PowerDNSService
 from django.contrib import messages
@@ -28,7 +29,7 @@ def domains(request):
 
     return render(
         request,
-        "dns/domains.html",
+        "web/app/home.html",
         {
             "active_tab": "domains",
             "page_title": _("Domains"),
@@ -48,6 +49,7 @@ def domain(request, id):
     zone = get_zone(zone_name)
 
     if request.method == "POST":
+
         if request.POST.get('formName') == "createForm":
             recordCreate = Record(
                 zone=zone,
@@ -66,8 +68,20 @@ def domain(request, id):
                 messages.add_message(request, messages.WARNING, f"{e}")
 
             try:
-                addActivityLog(ActionType.RECORD_CREATE, f"{zone.name} - {recordCreate.name}", request.user)
-                service.create_record(zone.name, new_record_name, recordCreate.record_type, recordCreate.content, recordCreate.ttl)
+                if recordCreate.record_type in ["A", "AAAA", "CNAME", "NS"]:
+                    validate_record(recordCreate)
+
+                details_fields = {
+                    "zone": zone.name,
+                    "name": recordCreate.name,
+                    "type": recordCreate.record_type,
+                    "content": recordCreate.content,
+                    "ttl": recordCreate.ttl,
+                }
+                details = mergeActivityDetails(getFieldDetails(details_fields))
+
+                addActivityLog(ActionType.RECORD_CREATE, f"({recordCreate.record_type}) {recordCreate.name} - {zone.name} created", details, request.user)
+                create_record(zone, new_record_name, recordCreate.record_type, recordCreate.content, recordCreate.ttl)
             except Exception as e:
                 messages.add_message(request, messages.WARNING, f"{e}")
         elif request.POST.get('formName') == "editForm":
@@ -88,8 +102,24 @@ def domain(request, id):
                 disabled=False,
             )
             try:
+                if newRecord.record_type in ["A", "AAAA", "CNAME", "NS"]:
+                    validate_record(newRecord)
+
                 updated = recordUpdateHelper(zone.name, oldRecord, newRecord)
-                addActivityLog(ActionType.RECORD_UPDATE, f"{zone.name} - {newRecord.name}", request.user)
+                details_fields = {
+                    "zone": zone.name,
+                    "old_name": oldRecord.name,
+                    "new_name": newRecord.name,
+                    "old_type": oldRecord.record_type,
+                    "new_type": newRecord.record_type,
+                    "old_content": oldRecord.content,
+                    "new_content": newRecord.content,
+                    "old_ttl": oldRecord.ttl,
+                    "new_ttl": newRecord.ttl,
+                }
+                details = mergeActivityDetails(getFieldDetails(details_fields))
+
+                addActivityLog(ActionType.RECORD_UPDATE, f"({newRecord.record_type}) {newRecord.name} - {zone.name} updated", details, request.user)
                 messages.add_message(request, messages.SUCCESS, f"{updated}")
             except Exception as e:
                 messages.add_message(request, messages.WARNING, f"{e}")
@@ -98,7 +128,7 @@ def domain(request, id):
 
     return render(
         request,
-        "dns/domain.html",
+        "web/app/zone_records.html",
         {
             "active_tab": "domain",
             "page_title": _("Domain"),
@@ -119,5 +149,13 @@ def delete_record_view(request, id):
     records = get_records(zone_name)
     record = records.filter(record_type=request.POST.get('record_type'), name=request.POST.get('name'), content=request.POST.get('content')).first()
     delete_record(zone_name=zone.name, record=record)
-    addActivityLog(ActionType.RECORD_DELETE, f"{zone.name} - {record.name}", request.user)
+    details_fields = {
+        "zone": zone.name,
+        "name": record.name,
+        "type": record.record_type,
+        "content": record.content,
+        "ttl": record.ttl,
+    }
+    details = mergeActivityDetails(getFieldDetails(details_fields))
+    addActivityLog(ActionType.RECORD_DELETE, f"({record.record_type}) {record.name} - {zone.name} deleted", details, request.user)
     return redirect('pdadns:domain', id)

@@ -33,7 +33,6 @@
   {% endwith %}
 {% endif %}
 {% include 'web/components/favicon.html' %}
-    <link rel="stylesheet" href="{% static 'css/pda.css' %}">
     <link rel="stylesheet" href="{% static 'css/main.css' %}">
 
     <!--     Fonts and icons     -->
@@ -44,8 +43,8 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.2.0/css/all.min.css" integrity="sha512-xh6O/CkQoPOWDdYTDqeRdPCVd1SpvCA9XXcUnZS2FmJNp1coAFzvtCN9BmamE+4aHK8yyUHUSCcJHgXloTyT2A==" crossorigin="anonymous" referrerpolicy="no-referrer" />
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.2.0/css/v4-shims.min.css" integrity="sha512-ARfx5eajdcCAuWvuJrgUuJ6D25ON3KZRTCghNXXKeJldCQJ5bXS+6CvG2EhcFWITF95uwZydzpufSKvhmSpTxA==" crossorigin="anonymous" referrerpolicy="no-referrer" />
 
-    <script src="{% static 'js/site-bundle.js'%}"></script>
-    <script type="text/javascript">__cssFramework = 'bootstrap';</script>
+    <script src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js" defer></script>
+
     <script src="{% url 'javascript-catalog' %}"></script>
     {% block page_head %}
     {% endblock %}
@@ -55,17 +54,10 @@
 {% block top_nav %}
   {% include 'web/components/top_nav.html' %}
 {% endblock %}
-{% block messages %}
-  {% include 'web/components/messages.html' %}
-{% endblock messages %}
 {% block body %}
 {% endblock body %}
-{% block footer %}
-  {% include 'web/components/footer.html' %}
-{% endblock footer %}
 {% endblock body_wrapper %}
 {% block page_js %}
 {% endblock page_js %}
-  {% include 'web/components/messages-js.html' %}
 </body>
 </html>

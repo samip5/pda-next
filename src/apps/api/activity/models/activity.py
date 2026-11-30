@@ -59,8 +59,14 @@ class Activity(models.Model):
         help_text='Action taken'
     )
 
-    details = models.CharField(
+    info = models.CharField(
         max_length=255,
+        unique=False,
+        default='',
+        help_text='Info about activity'
+    )
+
+    details = models.CharField(
         unique=False,
         default='',
         help_text='Details for activity'

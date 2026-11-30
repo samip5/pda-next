@@ -3,8 +3,8 @@
   <h2 class="text-2xl font-semibold mb-2">{% translate "API Keys" %}</h2>
   {% for key in api_keys %}
     {% if forloop.first %}
-    <div class=''>
-      <table class="pda-table">
+    <div>
+      <table class="pda-table md:table hidden">
         <thead>
         <tr>
           <th>{% translate "Prefix" %}</th>
@@ -37,6 +37,28 @@
   {% empty %}
     <p>{% translate "You haven't created any API keys yet. Create one below." %}</p>
   {% endfor %}
+  {% for key in api_keys %}
+    {% if forloop.first %}
+    <div class="md:hidden flex flex-row flex-wrap gap-4">
+      {% endif %}
+        <div class="bg-neutral-900 border-1 border-neutral-700 p-4 rounded-md flex flex-col w-full md:w-1/4">
+          <p>{% translate "Prefix" %}: {{ key.prefix }}</p>
+          <p>{% translate "Name" %}: {{ key.name }}</p>
+          <p>{% translate "Created" %}: {{ key.created.date }}</p>
+              <form method="post" action="{% url 'users:revoke_api_key' %}">
+                {% csrf_token %}
+                <input type="hidden" name="key_id" value="{{ key.id }}">
+                <div class="pg-inline-buttons">
+                  <input type="submit" class="btn btn-danger mt-4" value="{% translate "Revoke" %}" />
+                </div>
+              </form>
+        </div>
+      {% if forloop.last %}
+    </div>
+    {% endif %}
+  {% endfor %}
+
+
   <form class="pda-form" method="post" action="{% url 'users:create_api_key' %}">
     {% csrf_token %}
     <div class="pda-input-group">
