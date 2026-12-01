@@ -8,9 +8,7 @@ import os
 import logging
 from pathlib import Path
 
-import ldap
 from django.utils.translation import gettext_lazy
-from django_auth_ldap.config import LDAPSearch
 
 config_parent = Path(__file__).resolve().parents[1]
 logger = logging.getLogger("pda")
@@ -60,7 +58,6 @@ PROJECT_METADATA = {
 powerdns_api_url = app_settings.powerdns_api_url
 powerdns_api_key = app_settings.powerdns_api_key
 powerdns_api_timeout = 30
-DISABLE_LANDING_PAGE = app_settings.disable_landing_page
 
 # Internationalization / Localization
 # https://docs.djangoproject.com/en/3.2/topics/i18n/
@@ -299,19 +296,9 @@ ACCOUNT_EMAIL_VERIFICATION = app_settings.account_email_verification
 
 ALLAUTH_2FA_ALWAYS_REVEAL_BACKUP_TOKENS = False
 
-# LDAP Configuration
-AUTH_LDAP_START_TLS = app_settings.auth_ldap_start_tls
-AUTH_LDAP_SERVER_URI = app_settings.auth_ldap_server_uri
-AUTH_LDAP_BIND_DN = app_settings.auth_ldap_bind_dn
-AUTH_LDAP_BIND_PASSWORD = app_settings.auth_ldap_bind_password
-AUTH_LDAP_USER_SEARCH = LDAPSearch(
-    app_settings.auth_ldap_user_search_base,
-    ldap.SCOPE_SUBTREE,
-    app_settings.auth_ldap_user_search_filter
-)
-AUTH_LDAP_CREATE_USERS = app_settings.auth_ldap_create_users
-
+# LDAP sign-in is configured at runtime (apps.users.runtime_settings, kryptonian/pda-next#3).
 AUTHENTICATION_BACKENDS = (
+    'apps.users.ldap.RuntimeLDAPBackend',
     # Needed to log in by username in Django admin, regardless of `allauth`
     'django.contrib.auth.backends.ModelBackend',
     # `allauth` specific authentication methods, such as login by e-mail
@@ -319,16 +306,6 @@ AUTHENTICATION_BACKENDS = (
     # Capability checks only (user.has_perm, template perms); authenticates nobody
     'apps.rbac.backends.RBACBackend',
 )
-if app_settings.ldap_enable:
-    AUTHENTICATION_BACKENDS = (
-        "django_auth_ldap.backend.LDAPBackend",
-        # Needed to log in by username in Django admin, regardless of `allauth`
-        'django.contrib.auth.backends.ModelBackend',
-        # `allauth` specific authentication methods, such as login by e-mail
-        'allauth.account.auth_backends.AuthenticationBackend',
-        # Capability checks only (user.has_perm, template perms); authenticates nobody
-        'apps.rbac.backends.RBACBackend',
-    )
 
 # Email setup
 EMAIL_BACKEND = None

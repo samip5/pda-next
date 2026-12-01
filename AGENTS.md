@@ -59,8 +59,11 @@ a specification for something not built yet goes into the ticket (see Workflow),
   capabilities in its own `rbac.py`; views check them through `apps.rbac`, which also scopes them
   to a single account, zone or template. `is_superuser` is honoured only inside `apps.rbac`.
 - Installation configuration is the pydantic `AppSettings` in `src/config/__init__.py`
-  (environment variables with the `PDA_` prefix, `docs/wiki/configuration/`); runtime settings an
-  administrator edits in the UI live in `apps.globalSettings` (`get_setting`, `set_setting`).
+  (environment variables with the `PDA_` prefix), read at start-up and never stored in the
+  database. Runtime settings an administrator edits are declared by each app in its
+  `runtime_settings.py` (`apps.globalSettings.registry.Setting`) and read with
+  `apps.globalSettings.utils.get_setting(key)`; an env var may pin one. See
+  `docs/wiki/configuration/settings/runtime-settings.md`.
 - Secrets never belong in the repository; use environment variables or the gitignored `.env`
   files.
 - Every create, update and delete an operator performs is written to the activity log
@@ -77,7 +80,7 @@ src/apps/rbac/         capability registry, roles, policies and their evaluation
 src/apps/pdaAdmin/     admin area views (/admin/)
 src/apps/pdadns/       operator zone and record views (/dns/)
 src/apps/users/        custom user model, profile, API keys
-src/apps/globalSettings/  runtime settings
+src/apps/globalSettings/  runtime settings registry, storage and API
 src/templates/         Django templates
 src/assets/, src/static/  frontend sources and built assets
 deployment/            bare-metal, Docker and Caddy deployment

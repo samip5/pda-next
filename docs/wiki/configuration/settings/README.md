@@ -15,5 +15,5 @@ To view the alphabetical list of environment configuration settings, see the
 
 #### Runtime Configuration
 
-To view the alphabetical list of environment configuration settings, see the
+For the runtime settings, how their value is chosen and who may change them, see the
 [Runtime Configuration Guide](https://github.com/PowerDNS-Admin/pda-next/blob/main/docs/wiki/configuration/settings/runtime-settings.md).

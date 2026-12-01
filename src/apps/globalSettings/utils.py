@@ -1,237 +1,141 @@
-from django.core.cache import cache
+"""Reading and changing runtime settings.
+
+Precedence: a value pinned by the environment or config file, then the stored value, then the
+declared default. Stored values are cached per process for ``CACHE_SECONDS`` so every worker sees
+a change within that time without a restart.
+"""
+from __future__ import annotations
+
 import logging
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any
 
-logger = logging.getLogger("pda")
+from .registry import Setting, registry
 
-def _get_app_settings():
-    """Helper to get the AppSettings instance from config module"""
-    try:
-        # We need to get the actual AppSettings instance, not the settings submodule
-        # Import config/__init__.py's namespace
-        import config
+logger = logging.getLogger('pda')
 
-        # Look through the module's __dict__ to find the AppSettings instance
-        # We need to check __dict__ directly to avoid Python giving us the submodule
-        if 'settings' in config.__dict__:
-            settings_obj = config.__dict__['settings']
-            # Verify it's a Pydantic model (not a module)
-            if hasattr(settings_obj, '__fields__'):
-                logger.debug(f"Found AppSettings instance at config.settings (type: {type(settings_obj)})")
-                return settings_obj
+CACHE_SECONDS = 2.0
+SOURCE_ENV, SOURCE_DATABASE, SOURCE_DEFAULT = 'environment', 'database', 'default'
 
-        # Fallback: try app_settings
-        if hasattr(config, 'app_settings') and hasattr(config.app_settings, '__fields__'):
-            logger.debug("Found AppSettings instance at config.app_settings")
-            return config.app_settings
-
-        logger.error("Could not find AppSettings instance in config module")
-        logger.error(f"config.__dict__ keys: {list(config.__dict__.keys())}")
-
-    except ImportError as e:
-        logger.error(f"Could not import config module: {e}")
-    except Exception as e:
-        logger.error(f"Error getting app settings: {e}")
-
-    return None
+_cache_lock = threading.Lock()
+_cache: dict[str, Any] = {'loaded': 0.0, 'values': None}
 
 
-def get_setting(key, default=None, use_cache=True):
-    """
-    Get a setting value. Checks in this order:
-    1. Cache (if enabled)
-    2. Database
-    3. AppSettings object (from env/config file)
-    4. Default value
-    """
-    from apps.globalSettings.models import GlobalSetting
+@dataclass(frozen=True)
+class SettingState:
+    setting: Setting
+    value: Any
+    source: str
 
-    cache_key = f'global_setting_{key}'
+    @property
+    def read_only(self) -> bool:
+        return self.source == SOURCE_ENV
 
-    # Try cache first
-    if use_cache:
-        cached_value = cache.get(cache_key)
-        if cached_value is not None:
-            return cached_value
+    @property
+    def is_set(self) -> bool:
+        return self.source != SOURCE_DEFAULT or bool(self.value)
 
-    # Try database
-    try:
-        setting = GlobalSetting.objects.get(key=key)
-        value = setting.get_value()
-
-        if use_cache:
-            cache.set(cache_key, value, None)
-
-        return value
-    except GlobalSetting.DoesNotExist:
-        pass
-
-    # Try AppSettings object (the instance from config module)
-    app_settings = _get_app_settings()
-    if app_settings and hasattr(app_settings, key):
-        return getattr(app_settings, key)
-
-    # Return default
-    return default
+    @property
+    def display_value(self) -> Any:
+        """The value as it may be shown; a secret only says whether it is set."""
+        return None if self.setting.secret else self.value
 
 
-def set_setting(key, value, setting_type='string', description=''):
-    """
-    Set a setting in the database.
-    This will also update the AppSettings object if it has this field.
-    """
-    import json
-    from apps.globalSettings.models import GlobalSetting
+def _stored_values() -> dict[str, Any]:
+    from .models import SettingValue
 
-    if setting_type == 'json' and not isinstance(value, str):
-        value = json.dumps(value)
-
-    setting, created = GlobalSetting.objects.update_or_create(
-        key=key,
-        defaults={
-            'value': str(value),
-            'setting_type': setting_type,
-            'description': description
-        }
-    )
-
-    # Update AppSettings object if it exists
-    app_settings = _get_app_settings()
-    if app_settings and hasattr(app_settings, key):
-        converted_value = setting.get_value()
-        setattr(app_settings, key, converted_value)
-        logger.info(f"Updated AppSettings.{key} = {converted_value}")
-
-    return setting
+    with _cache_lock:
+        now = time.monotonic()
+        if _cache['values'] is None or now - _cache['loaded'] > CACHE_SECONDS:
+            _cache['values'] = dict(SettingValue.objects.values_list('key', 'value'))
+            _cache['loaded'] = now
+        return _cache['values']
 
 
-def sync_env_settings_to_db():
-    """
-    Sync settings from AppSettings (env/config file) to database.
-    Call this manually via management command to populate initial DB settings.
-    """
-    from apps.globalSettings.models import GlobalSetting
+def invalidate_cache() -> None:
+    with _cache_lock:
+        _cache['values'] = None
 
-    # Get the AppSettings instance
-    app_settings = _get_app_settings()
 
-    if not app_settings:
-        logger.error("Could not load AppSettings instance from config module")
-        # Try to give more info about what we found
+def _env_pin(setting: Setting) -> tuple[bool, Any]:
+    if not setting.env:
+        return False, None
+    import config
+
+    value = getattr(config.app_settings, setting.env, None)
+    return value is not None, value
+
+
+def get_state(key: str) -> SettingState:
+    setting = registry.get(key)
+    pinned, value = _env_pin(setting)
+    if pinned:
         try:
-            import config
-            logger.error(f"config module type: {type(config)}")
-            logger.error(f"config module attributes: {dir(config)}")
-            if hasattr(config, 'settings'):
-                logger.error(f"config.settings type: {type(config.settings)}")
-                logger.error(f"config.settings value: {config.settings}")
-        except Exception as e:
-            logger.error(f"Error inspecting config: {e}")
-        return 0
-
-    if not hasattr(app_settings, '__fields__'):
-        logger.error(f"app_settings is not a Pydantic model instance. Type: {type(app_settings)}")
-        logger.error(f"app_settings attributes: {dir(app_settings)}")
-        return 0
-
-    synced = 0
-
-    # Define which fields should be synced to DB
-    # Exclude internal/system fields
-    exclude_fields = {'config', 'root_path', 'src_path', 'template_path',
-                      'env_file', 'env_file_encoding', 'env_secrets_dir'}
-
-    # Get all fields from the Pydantic model
-    logger.info(f"Found {len(app_settings.__fields__)} fields in AppSettings")
-    for field_name in app_settings.__fields__.keys():
-        if field_name in exclude_fields:
-            continue
-
-        value = getattr(app_settings, field_name)
-
-        # Skip None values
-        if value is None:
-            continue
-
-        # Determine setting type
-        setting_type = 'string'
-        if isinstance(value, bool):
-            setting_type = 'boolean'
-        elif isinstance(value, int):
-            setting_type = 'integer'
-        elif isinstance(value, float):
-            setting_type = 'float'
-        elif isinstance(value, (list, dict)):
-            setting_type = 'json'
-
-        # Only create if doesn't exist (don't override existing DB values)
-        if not GlobalSetting.objects.filter(key=field_name).exists():
-            try:
-                set_setting(
-                    field_name,
-                    value,
-                    setting_type,
-                    f'Setting from AppSettings: {field_name}'
-                )
-                synced += 1
-                logger.debug(f"Synced {field_name} = {value}")
-            except Exception as e:
-                logger.warning(f"Failed to sync {field_name}: {e}")
-
-    logger.info(f"✓ Synced {synced} settings from AppSettings to database")
-    return synced
-
-
-def load_db_settings_to_cache():
-    """
-    Load all settings from database into cache.
-    Call this on Django startup via AppConfig.ready()
-    """
-    from apps.globalSettings.models import GlobalSetting
-
-    settings_dict = {}
-    count = 0
-
-    for setting in GlobalSetting.objects.all():
+            return SettingState(setting, setting.validate(value), SOURCE_ENV)
+        except Exception as exc:
+            logger.error('Ignoring invalid PDA_%s for setting %s: %s', setting.env.upper(), key, exc)
+    stored = _stored_values()
+    if key in stored:
         try:
-            value = setting.get_value()
-            settings_dict[setting.key] = value
-            # Cache individual settings (never expire)
-            cache.set(f'global_setting_{setting.key}', value, None)
-            count += 1
-        except Exception as e:
-            logger.warning(f"Failed to load setting {setting.key}: {e}")
-
-    # Cache all settings together
-    cache.set('all_global_settings', settings_dict, None)
-
-    logger.info(f"✓ Loaded {count} settings from database into cache")
-    return settings_dict
+            return SettingState(setting, setting.validate(stored[key]), SOURCE_DATABASE)
+        except Exception as exc:
+            logger.error('Ignoring invalid stored value for setting %s: %s', key, exc)
+    return SettingState(setting, setting.default, SOURCE_DEFAULT)
 
 
-def get_all_settings(use_cache=True):
-    """
-    Get all settings as a dictionary.
+def get_setting(key: str) -> Any:
+    """The typed value of a runtime setting."""
+    return get_state(key).value
 
-    Args:
-        use_cache: Whether to use cache (default: True)
 
-    Returns:
-        Dictionary of all settings with keys and converted values
-    """
-    from apps.globalSettings.models import GlobalSetting
+def all_states() -> list[SettingState]:
+    return [get_state(key) for key in sorted(registry.settings)]
 
-    cache_key = 'all_global_settings'
 
-    if use_cache:
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return cached
+class SettingLocked(Exception):
+    """The environment pins this setting, so it cannot be changed at runtime."""
 
-    settings_dict = {}
-    for setting in GlobalSetting.objects.all():
-        settings_dict[setting.key] = setting.get_value()
 
-    if use_cache:
-        cache.set(cache_key, settings_dict, None)
+def set_setting(key: str, value: Any, user=None) -> SettingState:
+    """Validate and store a value; returns the previous state. Raises ``SettingLocked`` or a validation error."""
+    from .models import SettingValue
 
-    return settings_dict
+    setting = registry.get(key)
+    previous = get_state(key)
+    if previous.read_only:
+        raise SettingLocked(key)
+    value = setting.validate(value)
+    stored = setting.to_json(value)
+    if stored == setting.to_json(setting.default):
+        SettingValue.objects.filter(key=key).delete()
+    else:
+        SettingValue.objects.update_or_create(key=key, defaults={'value': stored, 'updated_by': user})
+    invalidate_cache()
+    return previous
+
+
+def reset_setting(key: str) -> SettingState:
+    """Restore the declared default; returns the previous state."""
+    from .models import SettingValue
+
+    previous = get_state(key)
+    if previous.read_only:
+        raise SettingLocked(key)
+    SettingValue.objects.filter(key=key).delete()
+    invalidate_cache()
+    return previous
+
+
+def describe_change(state: SettingState, new_value: Any) -> str:
+    """One activity log line; secrets are masked."""
+    if state.setting.secret:
+        return f'{state.setting.key}: secret changed'
+    if isinstance(state.value, dict) and isinstance(new_value, dict):
+        def word(value):
+            return 'on' if value is True else 'off' if value is False else repr(value)
+        changed = [f'{k} {word(state.value.get(k))} -> {word(new_value.get(k))}'
+                   for k in sorted(set(state.value) | set(new_value)) if state.value.get(k) != new_value.get(k)]
+        return f'{state.setting.key}: ' + (', '.join(changed) or 'unchanged')
+    return f'{state.setting.key}: {state.value!r} -> {new_value!r}'

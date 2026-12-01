@@ -6,6 +6,7 @@ from .routers import PDARouter
 from .accounts.views import AccountViewSet
 from .dns.views import RecordViewSet
 from .templates.views import TemplateViewSet
+from apps.globalSettings.api import SettingViewSet
 
 
 def get_v1_urlpatterns() -> list:
@@ -23,6 +24,7 @@ def get_v1_urlpatterns() -> list:
     router.register(r'accounts', AccountViewSet, basename='account')
     router.register(r'dns', RecordViewSet, basename='dns')
     router.register(r'templates', TemplateViewSet, basename='template')
+    router.register(r'settings', SettingViewSet, basename='setting')
     
     return [
         path('', include(router.urls)),

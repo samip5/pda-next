@@ -4,6 +4,10 @@
 
 ### Environment Configuration Guide
 
+Runtime settings (LDAP sign-in, record types, the landing page) are listed in the
+[Runtime Configuration Guide](runtime-settings.md). Their `PDA_` variables are optional: setting
+one pins that setting and makes it read-only in the admin UI.
+
 The configuration settings listed in this section are used for bootstrapping the application before
 initialization. Configuration settings are only placed here if the setting is required to bootstrap
 the application and only changes for the deployment environment.

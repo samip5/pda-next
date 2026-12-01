@@ -13,7 +13,7 @@ from apps.api.dns.models import Zone, Record
 from apps.api.dns.services import PowerDNSService
 from django.contrib import messages
 
-from apps.globalSettings.utils import get_setting
+from apps.api.dns.runtime_settings import enabled_record_types
 from apps.rbac import engine
 from apps.rbac.decorators import require
 
@@ -38,7 +38,7 @@ def domains(request):
 @login_required
 def domain(request, id):
     zone_name = id
-    setting_record_types = get_setting('record_types')
+    setting_record_types = enabled_record_types(zone_name)
 
     service = PowerDNSService()
     if not zone_name.endswith('.'):
