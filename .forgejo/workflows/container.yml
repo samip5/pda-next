@@ -61,8 +61,7 @@ jobs:
             exit 1
           fi
           auth="$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_TOKEN" | base64 | tr -d '\n')"
-          umask 077
-          printf '{"auths":{"%s":{"auth":"%s"}}}\n' "${IMAGE%%/*}" "$auth" > /kaniko/.docker/config.json
+          (umask 077; printf '{"auths":{"%s":{"auth":"%s"}}}\n' "${IMAGE%%/*}" "$auth" > /kaniko/.docker/config.json)
           for tag in $tags; do
             set -- "$@" --destination "$IMAGE:$tag"
           done
