@@ -42,7 +42,7 @@ jobs:
           short_sha="$(echo "$GITHUB_SHA" | cut -c1-12)"
           context="git://${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git#$GITHUB_REF#$GITHUB_SHA"
           set -- --context "$context" --dockerfile deployment/docker/Dockerfile \
-            --snapshot-mode=redo --use-new-run \
+            --snapshot-mode=redo --use-new-run --ignore-path=/workspace --ignore-path=/shared \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.licenses=MIT"
