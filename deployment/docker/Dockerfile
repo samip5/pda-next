@@ -22,7 +22,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # --- Runtime Stage ---
 FROM python:3.13-slim
-LABEL authors="cappe"
 
 # Add the runtime user and group
 RUN addgroup --system app && adduser --system --ingroup app app
