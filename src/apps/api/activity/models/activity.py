@@ -38,6 +38,11 @@ class ActionType(models.TextChoices):
     USER_APIKEY_DELETE = 'user_apikey_delete', 'User APIKey Delete'
     APP_SETTING_CHANGE = 'app_setting_change', 'App Setting Change'
     CLEAR_CACHE = 'clear_cache', 'Clear Cached Records and Zones'
+    ROLE_CREATE = 'role_create', 'Role Create'
+    ROLE_UPDATE = 'role_update', 'Role Update'
+    ROLE_DELETE = 'role_delete', 'Role Delete'
+    ACCESS_GRANT = 'access_grant', 'Access Grant'
+    ACCESS_REVOKE = 'access_revoke', 'Access Revoke'
 
 
 class Activity(models.Model):

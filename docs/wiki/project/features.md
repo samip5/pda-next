@@ -91,6 +91,17 @@ Supported Providers:
 
 ### Role Based Access Control (RBAC)
 
+**As built** (`src/apps/rbac/`): each app declares named capabilities such as `zone.edit` or
+`record.create` in its own `rbac.py`. A policy allows or denies one capability, or a wildcard such as
+`zone.*`, and a role groups policies. Roles and policies are given to users, groups and individual
+API keys, either everywhere or limited to one account, zone or template; a grant on an account covers
+its zones. A deny always wins and nothing is allowed by default. An API key with its own roles or
+policies may only do what both the key and its owner are allowed. Account owners and members hold the
+built-in Account Owner and Account Member roles within their account, and every user holds the
+built-in User role. The admin area lists every capability and who holds it (Permissions), manages
+roles (Roles) and shows a user's effective permissions. The PDARN design below is the longer-term
+direction and is not built.
+
 This is where this next-gen solution really shines. Taking inspiration from the Amazon Web Service (AWS)
 [Amazon Resource Name (ARN)](https://docs.aws.amazon.com/general/latest/gr/aws-arns-and-namespaces.html) strategy, a
 very granular access control system will be achieved.

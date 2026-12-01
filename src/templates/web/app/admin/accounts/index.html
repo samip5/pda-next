@@ -139,7 +139,7 @@
                 {% endfor %}
             </td>
             <td class="flex flex-row items-center gap-2">
-                {% if perms.pdaAdmin.accounts_delete %}
+                {% if perms.account.delete %}
                     {% modal id="delete-account" title="Delete Account" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">
@@ -175,7 +175,7 @@
           <p class="mt-2">Email: {{ account.mail }}</p>
 
           <div class="flex flex-row justify-end items-center gap-2 mt-2">
-                {% if perms.pdaAdmin.accounts_delete %}
+                {% if perms.account.delete %}
                     {% modal id="delete-account" title="Delete Account" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">

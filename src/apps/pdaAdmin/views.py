@@ -2,17 +2,17 @@ import logging
 import uuid
 
 from allauth.socialaccount.models import SocialApp
-from django.contrib.auth.decorators import login_required, permission_required
-from django.contrib.auth.models import User, Group
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.models import Group
+from django.core.exceptions import PermissionDenied
+from django.http import Http404
 from django.core.paginator import Paginator
 from django.shortcuts import render, redirect
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.http import require_POST
-from django.contrib.auth.models import Permission
-from django.db.models import Q
 from apps.api.accounts.models import Account
 from apps.api.activity.helpers import addActivityLog, mergeActivityDetails, getSingleUserDetails, getFieldDetails, \
-    getMemberDetails, getPermissionDetails, getGroupDetails
+    getMemberDetails, getGroupDetails
 from apps.api.activity.models import Activity
 from apps.api.activity.models.activity import ActionType
 from apps.api.dns.helpers import get_zones, get_zone, get_records, create_zone_from_template, delete_zone, \
@@ -26,15 +26,17 @@ from django.contrib import messages
 from apps.api.templates.models import ZoneTemplate, RecordTemplate, zone_template
 from apps.globalSettings.utils import get_setting, set_setting
 from apps.pdaAdmin.forms import ZoneForm, AccountForm, ZoneTemplateForm, RecordTemplateForm, CreateZoneForm, UserForm, \
-    UserPermissionsForm, UserGroupsForm, GroupForm, GroupPermissionsForm, SocialAppForm
+    UserGroupsForm, GroupForm, SocialAppForm
+from apps.rbac import delegation, engine
+from apps.rbac.decorators import rbac_required, require
+from apps.rbac.views import access_context
 from apps.users.models import CustomUser
 from config import load_db_settings_to_config, logger
 from config.settings import app_settings
 
-@login_required
-@permission_required('pdaAdmin.dashboard', raise_exception=True)
+@rbac_required('admin.dashboard')
 def dashboard(request):
-    activity_logs = Activity.objects.all()
+    activity_logs = Activity.objects.all() if engine.has_perm(request.user, 'activity.view') else Activity.objects.none()
     new_zone_form = ZoneForm()
     account_create_form = AccountForm()
 
@@ -61,8 +63,7 @@ def dashboard(request):
             "stats": stats
         },
     )
-@login_required
-@permission_required('pdaAdmin.settings', raise_exception=True)
+@rbac_required('settings.view')
 def settings(request):
     ldap_settings = {
         "auth_ldap_start_tls": f"{get_setting('auth_ldap_start_tls')}",
@@ -79,6 +80,7 @@ def settings(request):
     tsig_key = None
     if request.method == "POST":
         form_type = request.POST.get('form_type')
+        require(request, SETTINGS_FORMS.get(form_type, 'settings.edit'))
         if form_type == "ldap":
             for key in ldap_settings:
                 set_setting(key, request.POST.get(key))
@@ -151,11 +153,10 @@ def settings(request):
         },
     )
 
-@login_required
-@permission_required('pdaAdmin.accounts_delete', raise_exception=True)
+@rbac_required('account.delete', obj=lambda request, id: _account(id))
 @require_POST
 def delete_account_view(request, id):
-    account_instance = Account.objects.filter(id=id).first()
+    account_instance = _account(id)
     account_instance.delete()
     details_fields = {
         "name": account_instance.name,
@@ -167,10 +168,10 @@ def delete_account_view(request, id):
 
     return redirect('pdaAdmin:accounts')
 
-@login_required
-@permission_required('pdaAdmin.accounts_view', raise_exception=True)
+@rbac_required('account.view')
 def accounts(request):
     if request.method == "POST":
+        require(request, 'account.create')
         account_create_form = AccountForm(request.POST)
         if account_create_form.is_valid():
             account_instance = account_create_form.save()  # creates and saves a new Account
@@ -217,11 +218,11 @@ def accounts(request):
         },
     )
 
-@login_required
-@permission_required('pdaAdmin.accounts_view', raise_exception=True)
+@rbac_required('account.view', obj=lambda request, id: _account(id))
 def account(request, id):
-    account_instance = Account.objects.filter(id=id).first()
+    account_instance = _account(id)
     if request.method == "POST":
+        require(request, 'account.edit', account_instance)
         account_edit_form = AccountForm(request.POST, instance=account_instance)
         old_members = set(account_instance.members.values_list("id", flat=True))
         old_fields = {
@@ -265,8 +266,7 @@ def account(request, id):
         },
     )
 
-@login_required
-@permission_required('pdaAdmin.zones_view', raise_exception=True)
+@rbac_required('zone.view')
 def zones(request):
     accountList = Account.objects.all()
 
@@ -274,7 +274,8 @@ def zones(request):
         new_zone_form = CreateZoneForm(request.POST)
         if new_zone_form.is_valid():
             new_zone = new_zone_form.save(commit=False)
-            zone.dnssec = False
+            require(request, 'zone.create', new_zone.account)
+            new_zone.dnssec = False
             try:
                 new_fields = {
                     "name": new_zone.name,
@@ -308,12 +309,13 @@ def zones(request):
         },
     )
 
-@login_required
-@permission_required('pdaAdmin.zones_delete', raise_exception=True)
+@rbac_required('zone.delete', obj=lambda request, id: get_zone(id))
 @require_POST
 def delete_zone_view(request, id):
     zone = get_zone(id)
-    delete_zone(zone_name=zone.name)
+    if not delete_zone(zone_name=zone.name):
+        messages.add_message(request, messages.ERROR, _("PowerDNS did not delete the zone."))
+        return redirect('pdaAdmin:zone', id)
     details_fields = {
         "name": zone.name,
         "account": zone.account
@@ -322,8 +324,7 @@ def delete_zone_view(request, id):
     addActivityLog(ActionType.ZONE_DELETE, f"{zone.name} - {zone.account}", details, request.user)
     return redirect('pdaAdmin:zones')
 
-@login_required
-@permission_required('pdaAdmin.zones_view', raise_exception=True)
+@rbac_required('zone.view', obj=lambda request, id: get_zone(id))
 def zone(request, id):
     zone_name = id
     setting_record_types = get_setting('record_types')
@@ -340,12 +341,16 @@ def zone(request, id):
 
     if request.method == "POST":
         form_type = request.POST.get('form_type')
+        require(request, ZONE_FORMS.get(form_type, 'zone.edit'), zzone)
         if form_type == 'zone':
             zone_account = None
             zone_account_id = None
             if _is_valid_uuid(request.POST.get('account', '')):
                 zone_account = Account.objects.filter(id=request.POST.get('account', '')).first()
                 zone_account_id = str(zone_account.id)
+                if zone_account.pk != zzone.account_id:
+                    # Moving a zone puts it under another account's control.
+                    require(request, 'zone.create', zone_account)
 
             updated_zone = Zone(
                 name=zzone.name,
@@ -516,14 +521,18 @@ def zone(request, id):
             "tsig_allow_axfr_initial": tsig_allow_axfr_initial,
             "soa_edit_api_initial": soa_edit_api_initial,
             "tsig_keys": tsig_keys,
+            "can": {
+                key.replace('.', '_'): engine.has_perm(request.user, key, zzone)
+                for key in ('zone.edit', 'zone.dnssec_view', 'zone.metadata_view', 'record.view',
+                            'record.create', 'record.edit', 'record.delete')
+            },
         },
     )
 
-@login_required
-@permission_required('pdaAdmin.templates_delete', raise_exception=True)
+@rbac_required('template.delete', obj=lambda request, id: _template(id))
 @require_POST
 def delete_template_view(request, id):
-    template_instance = ZoneTemplate.objects.filter(id=id).first()
+    template_instance = _template(id)
     template_instance.delete()
     details_fields = {
         "name": template_instance.name,
@@ -533,10 +542,10 @@ def delete_template_view(request, id):
 
     return redirect('pdaAdmin:templates')
 
-@login_required
-@permission_required('pdaAdmin.templates_view', raise_exception=True)
+@rbac_required('template.view')
 def templates(request):
     if request.method == "POST":
+        require(request, 'template.create')
         zone_template_form = ZoneTemplateForm(request.POST)
         if zone_template_form.is_valid():
             new_template = zone_template_form.save()
@@ -563,13 +572,13 @@ def templates(request):
         },
     )
 
-@login_required
-@permission_required('pdaAdmin.dashboard', raise_exception=True)
+@rbac_required('template.view', obj=lambda request, id: _template(id))
 def edit_template(request, id):
     setting_record_types = get_setting('record_types')
-    template = ZoneTemplate.objects.get(id=id)
+    template = _template(id)
     template_records = RecordTemplate.objects.filter(zone_template=template)
     if request.method == "POST":
+        require(request, 'template.edit', template)
         record_template_form = RecordTemplateForm(request.POST)
         zone_template_form = ZoneTemplateForm(request.POST, instance=template)
 
@@ -621,21 +630,21 @@ def edit_template(request, id):
         },
     )
 
-@login_required
+@rbac_required('cache.flush')
 @require_POST
 def clear_cache(request):
-    if request.user.is_superuser:
-        Zone.objects.all().delete()
-        Record.objects.all().delete()
-        addActivityLog(ActionType.CLEAR_CACHE, f"Clearing Zone and Record Cache's", "Cache Cleared", request.user)
-        return redirect('pdaAdmin:dashboard')
+    Zone.objects.all().delete()
+    Record.objects.all().delete()
+    addActivityLog(ActionType.CLEAR_CACHE, f"Clearing Zone and Record Cache's", "Cache Cleared", request.user)
     return redirect('pdaAdmin:dashboard')
 
-@login_required
-@permission_required('pdaAdmin.users_delete', raise_exception=True)
+@rbac_required('user.delete')
 @require_POST
 def delete_user_view(request, id):
     user_instance = CustomUser.objects.filter(id=id).first()
+    if user_instance is None:
+        raise Http404
+    _protect_superuser(request, user_instance)
 
     if user_instance.id == 1:
         messages.add_message(request, messages.ERROR, f"Cannot Delete system user")
@@ -655,11 +664,12 @@ def delete_user_view(request, id):
         addActivityLog(ActionType.USER_DELETE, f"{user_instance.username} ({user_instance.email})", details, request.user)
     return redirect('pdaAdmin:users')
 
-@login_required
-@permission_required('pdaAdmin.users_view', raise_exception=True)
+@rbac_required('user.view')
 def users(request):
     if request.method == "POST":
+        require(request, 'user.create')
         user_form = UserForm(request.POST)
+        _restrict_superuser_field(request, user_form)
         if user_form.is_valid():
             new_user = user_form.save()  # creates and saves a new Account
             details_fields = {
@@ -674,6 +684,7 @@ def users(request):
             addActivityLog(ActionType.USER_CREATE, f"{new_user.username} ({new_user.email})", details, request.user)
     else:
         user_form = UserForm()
+        _restrict_superuser_field(request, user_form)
     users = CustomUser.objects.all()
 
     return render(
@@ -687,17 +698,24 @@ def users(request):
         },
     )
 
-@login_required
-@permission_required('pdaAdmin.users_view', raise_exception=True)
+@rbac_required('user.view')
 def user(request, id):
-    _user = CustomUser.objects.get(id=id)
+    _user = CustomUser.objects.filter(id=id).first()
+    if _user is None:
+        raise Http404
+    user_form = UserForm(instance=_user)
+    _restrict_superuser_field(request, user_form)
+    user_groups_form = UserGroupsForm(instance=_user)
+
     if request.method == "POST":
         form_type = request.POST.get('form_type')
-
         if form_type == 'user':
+            require(request, 'user.edit')
+            _protect_superuser(request, _user)
             user_form = UserForm(request.POST, instance=_user)
+            _restrict_superuser_field(request, user_form)
             if user_form.is_valid():
-                updated_user = user_form.save()  # creates and saves a new Account
+                updated_user = user_form.save()
                 details_fields = {
                     "username": updated_user.username,
                     "email": updated_user.email,
@@ -707,91 +725,45 @@ def user(request, id):
                     "is_active": updated_user.is_active,
                 }
                 details = mergeActivityDetails(getFieldDetails(details_fields))
-                addActivityLog(ActionType.USER_CREATE, f"{updated_user.username} ({updated_user.email})", details, request.user)
+                addActivityLog(ActionType.USER_UPDATE, f"{updated_user.username} ({updated_user.email})", details, request.user)
                 return redirect("pdaAdmin:user", id)
-        if form_type == 'permissions':
-            user_permission_form = UserPermissionsForm(request.POST, instance=_user)
-            if user_permission_form.is_valid():
-                old_perms_raw = user_permission_form.initial.get('user_permissions', [])
-                old_perms = {p.id if hasattr(p, 'id') else p for p in old_perms_raw}
-
-                new_perms_qs = user_permission_form.cleaned_data.get('user_permissions', [])
-                new_perms = {p.id for p in new_perms_qs}
-
-                updated_user = user_permission_form.save()
-
-                permission_details = getPermissionDetails(new_perms, old_perms)
-                details_fields_new = {
-                    "is_superuser": updated_user.is_superuser,
-                    "is_active": updated_user.is_active,
-                }
-                details_fields_old = {
-                    "is_superuser": user_permission_form.initial.get("is_superuser"),
-                    "is_active": user_permission_form.initial.get("is_active"),
-                }
-                field_details = getFieldDetails(details_fields_new, details_fields_old)
-                details = mergeActivityDetails(field_details, permission_details)
-
-                addActivityLog(ActionType.USER_UPDATE, f"Permissions updated for {updated_user.username}", details, request.user)
-                return redirect("pdaAdmin:user", id)
-        if form_type == 'groups':
+        elif form_type == 'groups':
+            require(request, 'user.manage_access')
+            _protect_superuser(request, _user)
             user_groups_form = UserGroupsForm(request.POST, instance=_user)
             if user_groups_form.is_valid():
-                old_groups_raw = user_groups_form.initial.get('groups', [])
-                old_groups = {g.id if hasattr(g, 'id') else g for g in old_groups_raw}
-
-                new_groups_qs = user_groups_form.cleaned_data.get('groups', [])
-                new_groups = {g.id for g in new_groups_qs}
-
-                updated_user = user_groups_form.save()
-
-                group_details = getGroupDetails(new_groups, old_groups)
-                details = mergeActivityDetails(group_details)
-                addActivityLog(ActionType.USER_UPDATE, f"Groups updated for {updated_user.username}", details, request.user)
+                old_groups = set(_user.groups.values_list('id', flat=True))
+                new_groups = {g.id for g in user_groups_form.cleaned_data.get('groups', [])}
+                gaps = []
+                for added in Group.objects.filter(id__in=new_groups - old_groups):
+                    gaps += delegation.missing_for_group(request.user, added)
+                if gaps:
+                    messages.error(request, delegation.refusal(sorted(set(gaps))))
+                    return redirect("pdaAdmin:user", id)
+                user_groups_form.save()
+                details = mergeActivityDetails(getGroupDetails(new_groups, old_groups))
+                addActivityLog(ActionType.USER_UPDATE, f"Groups updated for {_user.username}", details, request.user)
                 return redirect("pdaAdmin:user", id)
-    else:
-        user_form = UserForm(instance=_user)
-        user_permission_form = UserPermissionsForm(instance=_user)
-        user_groups_form = UserGroupsForm(instance=_user)
 
-    allowed_permissions = Permission.objects.filter(
-        Q(content_type__app_label='pdadns') |
-        Q(content_type__app_label='pdaAdmin')
-    ).exclude(
-        # exclude the auto-generated crud ones from permission model
-        codename__in=['add_adminpermissions', 'change_adminpermissions',
-                      'delete_adminpermissions', 'view_adminpermissions',
-                      'add_pdapermissions', 'change_pdapermissions', 'delete_pdapermissions', 'view_pdapermissions']
-    )
-
-    user_allowed_permissions = user_permission_form.instance.user_permissions.filter(
-        Q(content_type__app_label='pdadns') |
-        Q(content_type__app_label='pdaAdmin')
-    ).exclude(
-        codename__in=['add_adminpermissions', 'change_adminpermissions',
-                      'delete_adminpermissions', 'view_adminpermissions',
-                      'add_pdapermissions', 'change_pdapermissions', 'delete_pdapermissions', 'view_pdapermissions']
-    )
     return render(
         request,
         "web/app/admin/users/edit.html",
         {
             "active_tab": "pda_user",
-            "page_title": _("Account"),
+            "page_title": _("User"),
             "user": _user,
             "user_form": user_form,
-            "user_permission_form":user_permission_form,
-            "user_groups_form":user_groups_form,
-            "allowed_permissions":allowed_permissions,
-            "user_current_permissions":user_allowed_permissions
+            "user_groups_form": user_groups_form,
+            **access_context(request, 'user', _user),
         },
     )
 
-@login_required
-@permission_required('pdaAdmin.groups_delete', raise_exception=True)
+@rbac_required('group.delete')
 @require_POST
 def delete_group_view(request, id):
-    group_instance = Group.objects.filter(id=id).first()
+    group_instance = Group.objects.filter(id=id).first() if str(id).isdigit() else None
+    if group_instance is None:
+        raise Http404
     group_instance.delete()
     details_fields = {
         "name": group_instance.name,
@@ -801,10 +773,10 @@ def delete_group_view(request, id):
 
     return redirect('pdaAdmin:groups')
 
-@login_required
-@permission_required('pdaAdmin.groups_view', raise_exception=True)
+@rbac_required('group.view')
 def groups(request):
     if request.method == "POST":
+        require(request, 'group.create')
         group_form = GroupForm(request.POST)
         if group_form.is_valid():
             new_group = group_form.save()  # creates and saves a new Account
@@ -829,73 +801,86 @@ def groups(request):
         },
     )
 
-@login_required
-@permission_required('pdaAdmin.groups_view', raise_exception=True)
+@rbac_required('group.view')
 def group(request, id):
-    _group = Group.objects.get(id=id)
-    if request.method == "POST":
-        form_type = request.POST.get('form_type')
-        if form_type == 'group':
-            group_form = GroupForm(request.POST, instance=_group)
-            if group_form.is_valid():
-                new_group = group_form.save()
-                details_fields = {
-                    "old_name": _group.name,
-                    "new_name": new_group.name,
-                }
-                details = mergeActivityDetails(getFieldDetails(details_fields))
-                addActivityLog(ActionType.GROUP_UPDATE, f"{_group.name}", details, request.user)
-                return redirect("pdaAdmin:group", id)
-        if form_type == 'permissions':
-            group_permission_form = GroupPermissionsForm(request.POST, instance=_group)
-            if group_permission_form.is_valid():
-                old_perms_raw = group_permission_form.initial.get('permissions', [])
-                old_perms = {p.id if hasattr(p, 'id') else p for p in old_perms_raw}
+    _group = Group.objects.filter(id=id).first()
+    if _group is None:
+        raise Http404
+    group_form = GroupForm(instance=_group)
+    if request.method == "POST" and request.POST.get('form_type') == 'group':
+        require(request, 'group.edit')
+        group_form = GroupForm(request.POST, instance=_group)
+        old_name = _group.name
+        if group_form.is_valid():
+            new_group = group_form.save()
+            details_fields = {
+                "old_name": old_name,
+                "new_name": new_group.name,
+            }
+            details = mergeActivityDetails(getFieldDetails(details_fields))
+            addActivityLog(ActionType.GROUP_UPDATE, f"{old_name}", details, request.user)
+            return redirect("pdaAdmin:group", id)
 
-                new_perms_qs = group_permission_form.cleaned_data.get('permissions', [])
-                new_perms = {p.id for p in new_perms_qs}
-
-                group_permission_form.save()
-
-                permission_details = getPermissionDetails(new_perms, old_perms)
-                details = mergeActivityDetails(permission_details)
-
-                addActivityLog(ActionType.GROUP_UPDATE, f"Permissions updated for {_group.name}", details, request.user)
-                return redirect("pdaAdmin:group", id)
-    else:
-        group_form = GroupForm(instance=_group)
-        group_permission_form = GroupPermissionsForm(instance=_group)
-
-    allowed_permissions = Permission.objects.filter(
-        Q(content_type__app_label='pdadns') |
-        Q(content_type__app_label='pdaAdmin')
-    ).exclude(
-        codename__in=['add_adminpermissions', 'change_adminpermissions',
-                      'delete_adminpermissions', 'view_adminpermissions',
-                      'add_pdapermissions', 'change_pdapermissions', 'delete_pdapermissions', 'view_pdapermissions']
-    )
-
-    group_allowed_permissions = group_permission_form.instance.permissions.filter(
-        Q(content_type__app_label='pdadns') |
-        Q(content_type__app_label='pdaAdmin')
-    ).exclude(
-        codename__in=['add_adminpermissions', 'change_adminpermissions',
-                      'delete_adminpermissions', 'view_adminpermissions',
-                      'add_pdapermissions', 'change_pdapermissions', 'delete_pdapermissions', 'view_pdapermissions']
-    )
     return render(
         request,
         "web/app/admin/groups/edit.html",
         {
             "active_tab": "pda_group",
-            "page_title": _("Account"),
+            "page_title": _("Group"),
             "group": _group,
             "group_form": group_form,
-            "group_permission_form":group_permission_form,
-            "allowed_permissions": allowed_permissions,
-            "group_current_permissions": group_allowed_permissions
+            "members": _group.user_set.order_by('username'),
+            **access_context(request, 'group', _group),
         },
     )
+
+
+SETTINGS_FORMS = {
+    'ldap': 'settings.auth',
+    'social': 'settings.auth',
+    'record_types': 'settings.edit',
+    'create_tsig': 'settings.tsig',
+    'delete_tsig': 'settings.tsig',
+    'get_tsig': 'settings.tsig',
+}
+
+ZONE_FORMS = {
+    'zone': 'zone.edit',
+    'recordEdit': 'record.edit',
+    'recordCreate': 'record.create',
+    'add_dns_sec_key': 'zone.dnssec_edit',
+    'delete_dns_sec_key': 'zone.dnssec_edit',
+    'soa_edit_api': 'zone.soa_edit',
+    'set_axfr_tsig': 'zone.metadata_edit',
+    'set_metadata': 'zone.metadata_edit',
+    'delete_metadata': 'zone.metadata_edit',
+}
+
+
+def _account(id):
+    account = Account.objects.filter(id=id).first() if _is_valid_uuid(id) else None
+    if account is None:
+        raise Http404
+    return account
+
+
+def _template(id):
+    template = ZoneTemplate.objects.filter(id=id).first() if str(id).isdigit() else None
+    if template is None:
+        raise Http404
+    return template
+
+
+def _protect_superuser(request, target):
+    """Only a superuser may change or delete a superuser account."""
+    if target.is_superuser and not request.user.is_superuser:
+        raise PermissionDenied('Only a superuser can change a superuser account.')
+
+
+def _restrict_superuser_field(request, form):
+    if not request.user.is_superuser:
+        form.fields.pop('is_superuser', None)
+
 
 def _is_valid_uuid(value):
     try:

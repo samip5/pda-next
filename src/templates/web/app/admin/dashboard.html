@@ -6,7 +6,7 @@
 <section class="">
     <h1 class="text-2xl font-semibold mb-5">Dashboard</h1>
     <div class="flex flex-row flex-wrap gap-4 mb-4">
-        {% if request.user.is_superuser %}
+        {% if perms.cache.flush %}
             {% modal id="clear-cache" title="CLEAR CACHE" size="md" %}
                 {% modaltrigger %}
                     <button @click="open = true" class="btn btn-danger">
@@ -30,6 +30,7 @@
             </a>
         {% endif %}
 
+        {% if perms.zone.create %}
         {% modal id="create-zone" title="Create Zone" size="md" %}
             {% modaltrigger %}
                 <button @click="open = true" class="btn btn-primary">
@@ -63,8 +64,9 @@
                 <button @click="open = false" class="btn btn-secondary">Close</button>
             {% endmodalfooter %}
         {% endmodal %}
+        {% endif %}
 
-    {% if perms.pda.admin_accounts_create %}
+    {% if perms.account.create %}
         {% modal id="create-account" title="Account Creation" size="md" %}
             {% modaltrigger %}
                 <button @click="open = true" class="btn btn-danger">
@@ -106,6 +108,7 @@
     {% endif %}
     </div>
     <div class="flex md:flex-row flex-col-reverse">
+        {% if perms.activity.view %}
         <div class="bg-neutral-800 border-1 border-neutral-700 m-2 p-2 w-full md:w-4/6 rounded-lg shadow">
             <h2 class="pg-title">Activity</h2>
             <table class="pda-table w-full hidden md:table">
@@ -127,7 +130,7 @@
                         <td>{{ activity.info }}</td>
                         <td>{{ activity.user }}</td>
                         <td>{% if activity.apikey != '' %}{{ activity.apikey }}{% else %}None{% endif %}</td>
-                            {% if perms.pdaAdmin.activity_log_details %}
+                            {% if perms.activity.view_details %}
                                 <td>
                                     <button class="btn btn-warning" @click="detailsOpen= !detailsOpen">
                                         <span class="flex flex-row items-center gap-2">
@@ -139,6 +142,7 @@
                                 </td>
                             {% endif %}
                     </tr>
+                    {% if perms.activity.view_details %}
                     <tr x-show="detailsOpen" x-transition>
                         <td colspan="6">
                             <div class="text-left p-4 bg-neutral-900 shadow-md rounded-lg max-w-[50vw] text-wrap wrap-break-word">
@@ -146,6 +150,7 @@
                             </div>
                         </td>
                     </tr>
+                    {% endif %}
                 </tbody>
                 {% endfor %}
             </table>
@@ -156,6 +161,7 @@
                     <p>Action: {{ activity.action }}</p>
                     <p>Info:<br>{{ activity.info }}</p>
 
+                    {% if perms.activity.view_details %}
                     <button class="btn btn-warning mt-2" @click="detailsOpen= !detailsOpen">
                     <span class="flex flex-row items-center gap-2">
                             Details
@@ -168,6 +174,7 @@
                                 {{ activity.details|linebreaksbr }}
                             </div>
                     </div>
+                    {% endif %}
                     <p class="text-sm text-neutral-400 mt-2 w-full text-center border-t-1 border-neutral-600">{{ activity.timestamp }}</p>
                 </div>
                 {% endfor %}
@@ -201,6 +208,7 @@
                 </ul>
             </nav>
         </div>
+        {% endif %}
 
         <div class="bg-neutral-800 border-1 border-neutral-700 m-2 p-2 w-full md:w-2/6 rounded-lg shadow">
             <h2 class="text-4xl text-center">Statistics</h2>

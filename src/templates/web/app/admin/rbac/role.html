@@ -1,0 +1,87 @@
+{% extends "web/app/app_base.html" %}
+{% load i18n modal_tags %}
+{% block app %}
+<section class="m-2 flex flex-col gap-2">
+    <a class="btn btn-secondary self-start" href="{% url 'rbac:roles' %}"><i class="fa fa-arrow-left"></i> {% translate "Back" %}</a>
+    <div class="bg-neutral-800 border-1 border-neutral-700 p-4 rounded-lg shadow">
+        <h1 class="text-2xl font-semibold">{{ role.name }}{% if role.is_system %} <span class="text-base text-neutral-400">({% translate "built-in" %})</span>{% endif %}</h1>
+        {% if role.is_system %}
+            <p class="text-neutral-400">{{ role.description }}</p>
+        {% elif perms.role.edit %}
+            <form method="post" class="pda-form flex flex-col md:flex-row gap-2 mt-2 md:items-end">
+                {% csrf_token %}
+                <div class="pda-input-group">{{ form.name.label_tag }}{{ form.name }}{{ form.name.errors }}</div>
+                <div class="pda-input-group">{{ form.description.label_tag }}{{ form.description }}{{ form.description.errors }}</div>
+                <button type="submit" class="btn btn-primary" name="form_type" value="role">{% translate "Save" %}</button>
+            </form>
+        {% else %}
+            <p class="text-neutral-400">{{ role.description }}</p>
+        {% endif %}
+        {% if perms.role.delete and not role.is_system %}
+            {% modal id="delete-role" title="Delete role" size="md" %}
+                {% modaltrigger %}
+                    <button @click="open = true" class="btn btn-danger mt-2"><i class="fa fa-trash-o"></i> {% translate "Delete role" %}</button>
+                {% endmodaltrigger %}
+                    <form class="pda-form" action="{% url 'rbac:delete_role' role.pk %}" method="post">
+                        {% csrf_token %}
+                        <p class="text-white text-xl">{% blocktranslate with name=role.name %}Delete the role {{ name }}? Everyone holding it loses what it grants.{% endblocktranslate %}</p>
+                        <input class="btn btn-danger" type="submit" value="{% translate 'Delete' %}">
+                    </form>
+                {% modalfooter %}
+                    <button @click="open = false" class="btn btn-secondary">{% translate "Close" %}</button>
+                {% endmodalfooter %}
+            {% endmodal %}
+        {% endif %}
+    </div>
+
+    {% translate "Policies of this role" as policies_title %}
+    {% include "web/app/admin/rbac/_access_panel.html" with panel=access title=policies_title %}
+
+    <div class="bg-neutral-800 border-1 border-neutral-700 p-4 rounded-lg shadow flex flex-col gap-2">
+        <h3 class="text-xl font-semibold">{% translate "Assigned to" %}</h3>
+        {% if role.name == 'User' %}
+            <p class="text-neutral-400">{% translate "Every signed-in user holds this role automatically." %}</p>
+        {% elif role.name == 'Account Owner' or role.name == 'Account Member' %}
+            <p class="text-neutral-400">{% translate "An account's owner and members hold this role automatically, within that account. Manage them on the account page." %}</p>
+        {% endif %}
+        {% if assignments %}
+        <table class="pda-table w-full">
+            <thead><tr><th>{% translate "Holder" %}</th><th>{% translate "Scope" %}</th></tr></thead>
+            <tbody>
+            {% for assignment in assignments %}
+                <tr><td>{{ assignment.holder_label }}</td><td>{{ assignment.scope_label }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+            <p class="text-neutral-400">{% translate "Not assigned explicitly." %}</p>
+        {% endif %}
+        {% if perms.user.manage_access or perms.group.manage_access %}
+        <form method="post" action="{% url 'rbac:assign_role' role.pk %}" class="pda-form flex flex-col md:flex-row gap-2 md:items-end">
+            {% csrf_token %}
+            <div class="pda-input-group">
+                <label>{% translate "User or group" %}</label>
+                <select name="holder" class="pda-input" required>
+                    {% if perms.user.manage_access %}
+                    <optgroup label="{% translate 'Users' %}">
+                        {% for u in users %}<option value="user:{{ u.pk }}">{{ u.username }}</option>{% endfor %}
+                    </optgroup>
+                    {% endif %}
+                    {% if perms.group.manage_access %}
+                    <optgroup label="{% translate 'Groups' %}">
+                        {% for g in groups %}<option value="group:{{ g.pk }}">{{ g.name }}</option>{% endfor %}
+                    </optgroup>
+                    {% endif %}
+                </select>
+            </div>
+            <div class="pda-input-group">
+                <label>{% translate "Scope" %}</label>
+                {% include "web/app/admin/rbac/_scope_select.html" with scope_choices=access.scope_choices %}
+            </div>
+            <button type="submit" class="btn btn-primary">{% translate "Assign" %}</button>
+        </form>
+        <p class="text-sm text-neutral-400">{% translate "To remove an assignment, open the user or group." %}</p>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

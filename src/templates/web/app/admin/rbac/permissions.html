@@ -1,0 +1,34 @@
+{% extends "web/app/app_base.html" %}
+{% load i18n %}
+{% block app %}
+<section class="bg-neutral-800 border-1 border-neutral-700 m-2 p-4 rounded-lg shadow">
+    <h1 class="text-2xl font-semibold mb-2">{% translate "Permissions" %}</h1>
+    <p class="text-neutral-400 mb-4">
+        {% blocktranslate %}Every capability the installed apps declare. A role or policy grants it everywhere or only within one account, zone or template; a deny always wins. Open a capability to see who holds it.{% endblocktranslate %}
+    </p>
+    <table class="pda-table w-full">
+        <thead>
+            <tr>
+                <th>{% translate "Capability" %}</th>
+                <th>{% translate "Description" %}</th>
+                <th>{% translate "Can be limited to" %}</th>
+                <th>{% translate "Granted by roles" %}</th>
+                <th>{% translate "Direct grants" %}</th>
+                <th>{% translate "Denies" %}</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for row in rows %}
+            <tr>
+                <td><a class="text-white underline" href="{% url 'rbac:permission' row.perm.key %}"><code>{{ row.perm.key }}</code></a></td>
+                <td>{{ row.perm.label }}{% if row.perm.description %}<br><span class="text-sm text-neutral-400">{{ row.perm.description }}</span>{% endif %}</td>
+                <td>{{ row.scopes|join:", "|default:_("Global only") }}</td>
+                <td>{{ row.roles|join:", "|default:"-" }}</td>
+                <td>{{ row.direct_allow }}</td>
+                <td>{% if row.deny %}<span class="text-danger">{{ row.deny }}</span>{% else %}0{% endif %}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% endblock %}

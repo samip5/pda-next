@@ -39,7 +39,7 @@
         <tr>
             <td><a class="text-white" href="/admin/groups/{{ group.id }}">{{ group.name }}</a></td>
             <td class="flex flex-row items-center gap-2">
-                {% if perms.pdaAdmin.group_delete %}
+                {% if perms.group.delete %}
                     {% modal id="delete-group" title="Delete Group" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">
@@ -73,7 +73,7 @@
       <div class="bg-neutral-900 border-1 border-neutral-700 p-4 rounded-md flex flex-col w-full md:w-1/4">
             <a class="text-white" href="/admin/groups/{{ group.id }}">Name: {{ group.name }}</a>
             <div class="flex flex-row-reverse items-center gap-2 mt-4">
-                {% if perms.pdaAdmin.group_delete %}
+                {% if perms.group.delete %}
                     {% modal id="delete-group" title="Delete Group" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">

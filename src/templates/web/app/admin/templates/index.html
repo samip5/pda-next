@@ -5,7 +5,7 @@
 {% block app %}
 <section class="bg-neutral-800 border-1 border-neutral-700 m-2 p-2 rounded-lg shadow">
     <h1 class="text-2xl font-semibold mb-5">Templates</h1>
-    {% if perms.pdaAdmin.templates_create %}
+    {% if perms.template.create %}
         {% modal id="create-template" title="Create Zone Template" size="md" %}
             {% modaltrigger %}
                 <button @click="open = true" class="btn btn-primary my-3">
@@ -53,13 +53,13 @@
             <td><a class="text-white" href="/admin/templates/{{ template.id }}">{{ template.name }}</a></td>
             <td>{{ template.kind }}</td>
             <td class="flex flex-row gap-2">
-                {% if perms.pdaAdmin.templates_edit %}
+                {% if perms.template.edit %}
                 <a href="/admin/templates/{{ template.id }}" class="btn btn-warning py-1 px-2">
                     <span class="pg-icon"><i class="fa fa-pencil-square"></i></span>
                 </a>
                 {% endif %}
 
-                {% if perms.pdaAdmin.templates_delete %}
+                {% if perms.template.delete %}
                     {% modal id="delete-template" title="Delete Template" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">
@@ -94,13 +94,13 @@
             <p>Kind: {{ template.kind }}</p>
 
             <div class="flex flex-row gap-2">
-                {% if perms.pdaAdmin.templates_edit %}
+                {% if perms.template.edit %}
                 <a href="/admin/templates/{{ template.id }}" class="btn btn-warning py-1 px-2">
                     <span class="pg-icon"><i class="fa fa-pencil-square"></i></span>
                 </a>
                 {% endif %}
 
-                {% if perms.pdaAdmin.templates_delete %}
+                {% if perms.template.delete %}
                     {% modal id="delete-template" title="Delete Template" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">

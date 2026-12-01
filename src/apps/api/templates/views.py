@@ -1,10 +1,10 @@
 import logging
 
 from rest_framework import viewsets
-from rest_framework.decorators import action
-from rest_framework.response import Response
 from drf_spectacular.utils import extend_schema, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
+
+from apps.rbac.drf import filter_allowed
 
 from .models import ZoneTemplate
 from .serializers import ZoneTemplateSerializer
@@ -16,6 +16,7 @@ class TemplateViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         queryset = ZoneTemplate.objects.all()
+        queryset = queryset.filter(pk__in=[t.pk for t in filter_allowed(self.request, 'template.view', queryset)])
 
         # Filter by record name
         name = self.request.query_params.get('name', None)
@@ -60,15 +61,3 @@ class TemplateViewSet(viewsets.ReadOnlyModelViewSet):
     )
     def retrieve(self, request, pk=None):
         return super().retrieve(request, pk)
-
-    @extend_schema(
-        methods=['GET'],
-        summary="List template zones (TODO)",
-        description="This endpoint is not yet implemented.",
-        responses={
-            200: OpenApiTypes.STR,
-        },
-    )
-    @action(detail=False, methods=['get', 'post'], url_path='zones')
-    def accounts(self, request):
-        return Response('TODO')

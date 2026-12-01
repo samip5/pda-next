@@ -5,7 +5,7 @@ import re
 from typing import Any, Dict, List
 
 from django.db.models import QuerySet
-from pydantic import ValidationError
+from django.http import Http404
 
 from apps.api.accounts.models import Account
 from apps.api.dns.client import PowerDNSError
@@ -16,6 +16,66 @@ from django.core.exceptions import ValidationError
 logger = logging.getLogger('pda')
 
 service = PowerDNSService()
+
+
+class ZoneNotFound(Http404):
+    """The zone exists neither in PowerDNS nor in the cache; views answer it with a 404."""
+
+
+def normalize_content(record_type: str, content: str) -> str:
+    """PowerDNS wants CNAME and NS targets fully qualified and TXT data quoted."""
+    content = str(content)
+    if record_type in ("CNAME", "NS") and not content.endswith('.'):
+        content = f"{content}."
+    if record_type == "TXT":
+        if not content.startswith('"'):
+            content = f'"{content}'
+        if not content.endswith('"') or content == '"':
+            content = f'{content}"'
+    return content
+
+
+def _zone_name(zone_name: str) -> str:
+    return zone_name if zone_name.endswith('.') else f"{zone_name}."
+
+
+def _apex_nameservers(zone_data: dict) -> list:
+    """The NS records at the zone apex; only a full zone response carries rrsets."""
+    apex = zone_data.get('name', '')
+    return [
+        record.get('content', '')
+        for rrset in zone_data.get('rrsets', []) or []
+        if rrset.get('type') == 'NS' and rrset.get('name') == apex
+        for record in rrset.get('records', [])
+    ]
+
+
+def _account_for(zone_data: dict):
+    account_id = zone_data.get('account', '')
+    return Account.objects.filter(id=account_id).first() if _is_valid_uuid(account_id) else None
+
+
+def _cache_zone(zone_data: dict) -> Zone:
+    """Store PowerDNS's view of a zone in the cache and return the cached row."""
+    name = zone_data.get('name', '')
+    cached = Zone.objects.filter(name=name).first()
+    nameservers = _apex_nameservers(zone_data) or (cached.nameservers if cached else [])
+    fields = {
+        'kind': zone_data.get('kind', Zone.ZONE_KIND_NATIVE),
+        'nameservers': nameservers,
+        'server_id': zone_data.get('server_id', 'localhost') or 'localhost',
+        'powerdns_id': zone_data.get('id'),
+        'account': _account_for(zone_data),
+        'dnssec': bool(zone_data.get('dnssec', False)),
+    }
+    if cached is None:
+        zone = Zone(name=name, **fields)
+        zone.full_clean()
+        zone.save()
+        return zone
+    Zone.objects.filter(pk=cached.pk).update(**fields)
+    cached.refresh_from_db()
+    return cached
 
 def recordUpdateHelper(zone_name: str, oldRecord: Record, newRecord: Record):
 
@@ -29,32 +89,8 @@ def recordUpdateHelper(zone_name: str, oldRecord: Record, newRecord: Record):
     new_record_name = str(newRecord.name).replace("@", zone_name)
     old_record_name = str(oldRecord.name).replace("@", zone_name)
 
-    parsed_old_content = oldRecord.content
-    if oldRecord.record_type in ["CNAME", "NS"]:
-        if not parsed_old_content.endswith('.'):
-            parsed_old_content = f"{parsed_old_content}."
-            oldRecord.content = parsed_old_content
-    if oldRecord.record_type in ["TXT"]:
-        if not parsed_old_content.endswith('"'):
-            parsed_old_content = f'{parsed_old_content}"'
-            oldRecord.content = parsed_old_content
-        if not parsed_old_content.startswith('"'):
-            parsed_old_content = f'"{parsed_old_content}'
-            oldRecord.content = parsed_old_content
-
-    parsed_new_content = newRecord.content
-    if newRecord.record_type in ["CNAME", "NS"]:
-        if not parsed_new_content.endswith('.'):
-            parsed_new_content = f"{parsed_new_content}."
-            newRecord.content = parsed_new_content
-    if newRecord.record_type in ["TXT"]:
-        if not parsed_new_content.endswith('"'):
-            parsed_new_content = f'{parsed_new_content}"'
-            newRecord.content = parsed_new_content
-        if not parsed_new_content.startswith('"'):
-            parsed_new_content = f'"{parsed_new_content}'
-            newRecord.content = parsed_new_content
-
+    oldRecord.content = normalize_content(oldRecord.record_type, oldRecord.content)
+    newRecord.content = normalize_content(newRecord.record_type, newRecord.content)
     
     zone = get_zone(zone_name)
     if oldRecord.name == newRecord.name and oldRecord.record_type == newRecord.record_type:
@@ -85,79 +121,38 @@ def recordUpdateHelper(zone_name: str, oldRecord: Record, newRecord: Record):
         except PowerDNSError as e:
             logger.error(e)
             raise Exception("Unable to update record(s)")
-    return Exception("Unable to update record(s)")
 
 
 
-def get_zones() -> list[Any] | QuerySet[Zone, Zone]:
+def get_zones() -> QuerySet[Zone, Zone]:
+    """Refresh the cache from PowerDNS and return it; when PowerDNS is unreachable, the cache as it is."""
     try:
-        powerdns_zones = service.get_zones("localhost")
-        for zone in powerdns_zones:
-            zone['nameservers'] = ["ns1.fuckmylife.fi"]
-
-            if zone.get('nameservers') == '':
-                zone['nameservers'] = ["ns1.kapsi.fi"]
-
-            zone_account = None
-            if _is_valid_uuid(zone.get('account', '')):
-                zone_account = Account.objects.filter(id=zone.get('account')).first()
-
-            zone = Zone(
-              name=zone.get('name', ''),
-              kind=zone.get('kind', Zone.ZONE_KIND_NATIVE),
-              nameservers=zone.get('nameservers', []),
-              server_id=zone.get('server_id', 'localhost'),
-              powerdns_id=zone.get('id'),
-              account=zone_account,
-              dnssec=zone.get('dnssec', '')
-            )
-
-            cache_zone = Zone.objects.filter(name=zone.name).first()
-            if not cache_zone:
-                zone.full_clean()
-                zone.save()
-            elif cache_zone:
-                Zone.objects.filter(name=zone.name).update(kind=zone.kind, nameservers=zone.nameservers,
-                                                           server_id=zone.server_id, account=zone.account,
-                                                           dnssec=zone.dnssec)
-
-        return Zone.objects.all()
+        for zone_data in service.get_zones("localhost"):
+            _cache_zone(zone_data)
     except PowerDNSError as e:
         logger.error(e)
-        return Zone.objects.all()
+    return Zone.objects.all()
+
 
 def get_zone(zone_name: str) -> Zone:
-    if not zone_name.endswith('.'):
-        zone_name = f"{zone_name}."
+    """The zone from PowerDNS, falling back to the cache when PowerDNS cannot be reached.
 
+    Raises ZoneNotFound when the zone does not exist.
+    """
+    zone_name = _zone_name(zone_name)
     try:
-        zone = service.get_zone(zone_name)
-        zone_account = None
-        if _is_valid_uuid(zone.get('account', '')):
-           zone_account = Account.objects.filter(id=zone.get('account')).first()
-
-        zone = Zone(
-            name=zone.get('name', ''),
-            kind=zone.get('kind', Zone.ZONE_KIND_NATIVE),
-            nameservers=["ns1.fuckmylife.fi"],
-            server_id=zone.get('server_id', 'localhost'),
-            powerdns_id=zone.get('id'),
-            account=zone_account,
-            dnssec=zone.get('dnssec', '')
-        )
-
-        cache_zone = Zone.objects.filter(name=zone.name).first()
-        if not cache_zone:
-            zone.full_clean()
-            zone.save()
-        elif cache_zone:
-            Zone.objects.filter(name=zone.name).update(kind=zone.kind, nameservers=zone.nameservers,
-                                                       server_id=zone.server_id, account=zone.account,
-                                                       dnssec=zone.dnssec)
-        return Zone.objects.get(name=zone_name)
+        zone_data = service.get_zone(zone_name)
     except PowerDNSError as e:
         logger.error(e)
-        return Zone.objects.get(name=zone_name)
+        cached = Zone.objects.filter(name=zone_name).first()
+        if cached is None:
+            raise ZoneNotFound(f"Zone {zone_name} not found")
+        return cached
+    if zone_data is None:
+        Zone.objects.filter(name=zone_name).delete()
+        raise ZoneNotFound(f"Zone {zone_name} not found")
+    return _cache_zone(zone_data)
+
 
 def update_zone(updated_zone: Zone):
     try:
@@ -166,9 +161,10 @@ def update_zone(updated_zone: Zone):
 
         updated_zone.full_clean()
         updated_zone.save()
-        return service.update_zone(zone_name=updated_zone.name, account=str(updated_zone.account.id),
-                            nameservers=updated_zone.nameservers,
-                            dnssec=updated_zone.dnssec)
+        account_id = str(updated_zone.account.id) if updated_zone.account else ''
+        return service.update_zone(zone_name=updated_zone.name, account=account_id,
+                                   nameservers=updated_zone.nameservers,
+                                   dnssec=updated_zone.dnssec)
     except Exception as e:
         logger.error(e)
         return False
@@ -220,9 +216,8 @@ def get_records(zone_name: str) -> QuerySet[Record, Record] | None:
                 record_instances.append(record)
         return Record.objects.filter(zone=zone).all()
     except PowerDNSError as e:
-        zone = get_zone(zone_name)
-        Record.objects.filter(zone=zone).all()
         logger.error(e)
+        return Record.objects.filter(zone__name=_zone_name(zone_name)).all()
 
 def get_record(zone_name: str, record_name: str, record_type: str, record_content: str = None) -> QuerySet[Record, Record] | None:
     try:
@@ -286,25 +281,46 @@ def _is_valid_uuid(value):
     except ValueError:
         return False
 
-def delete_record(zone_name: str, record: Record):
+def delete_record(zone_name: str, record: Record) -> bool:
+    """False when the record does not exist or PowerDNS refused the change."""
     try:
         zone = get_zone(zone_name)
         records = get_records(zone_name=zone.name)
-        crecord = records.filter(name=record.name,content=record.content, record_type=record.record_type).first()
-        record_name = str(crecord.name).replace("@", zone.name)
-        crecord.delete()
+        crecord = records.filter(name=record.name, content=record.content, record_type=record.record_type).first()
+        if crecord is None:
+            return False
+        record_name = _record_fqdn(crecord.name, zone.name)
         service.delete_record(zone.name, record_name, crecord.record_type, crecord.content)
+        crecord.delete()
         return True
     except PowerDNSError as e:
         logger.error(e)
         return False
 
 
+def relative_name(name: str, zone_name: str) -> str:
+    """A record name as get_records caches it: relative to the zone, "@" for the apex."""
+    name = str(name).strip()
+    bare_zone = zone_name.rstrip('.')
+    bare = name.rstrip('.')
+    if name in ('', '@') or bare == bare_zone:
+        return '@'
+    if bare.endswith(f".{bare_zone}"):
+        return bare[:-len(bare_zone) - 1]
+    return bare
+
+
+def _record_fqdn(name: str, zone_name: str) -> str:
+    if name in ('@', '', zone_name):
+        return zone_name
+    return name if name.endswith('.') else f"{name}.{zone_name}"
+
+
 def delete_zone(zone_name: str):
     try:
         zone = get_zone(zone_name)
-        zone.delete()
         service.delete_zone(zone.name)
+        zone.delete()
         return True
     except PowerDNSError as e:
         logger.error(e)
@@ -394,67 +410,45 @@ def delete_zone_metadata(zone_name: str, metadata_kind: str = None):
         logger.error(e)
         return False
 
-def create_zone_from_template(zone: Zone, template: ZoneTemplate = None):
-    template = ZoneTemplate.objects.filter(id=template).first()
-    if not zone.name.endswith('.'):
-        zone.name = f"{zone.name}."
-    zone_account_id = ""
-    if zone_account_id is not None:
-        zone_account_id = str(zone.account.id)
-    try:
-        if template is not None:
-            resp = service.create_zone(zone_name=zone.name, kind=template.kind, account=zone_account_id,
-                            nameservers=['ns1.fuckmylife.fi.'])
-        else:
-            resp = service.create_zone(zone_name=zone.name, kind=zone.kind, account=zone_account_id,
-                            nameservers=['ns1.example.com.'])
+def create_zone_from_template(zone: Zone, template=None):
+    """Create the zone in PowerDNS, with the template's kind, nameservers and records when one is given.
 
-        if resp is not PowerDNSError and template is not None:
-            zone = get_zone(zone.name)
-            template_records = RecordTemplate.objects.filter(zone_template=template)
-            logger.info(template_records)
-            for record in template_records:
-                logger.info(record.name)
-                record_name = str(record.name).replace("@", zone.name)
-                record_content = record.content.replace("@", zone.name)
-                if record.record_type == "TXT" and not record_content.startswith('"') and not record_content.endswith('"'):
-                    record_content = f'"{record_content}"'
-                create_record(zone, record_name, record.record_type, record_content, record.ttl)
-
-    except Exception as e:
-        logger.error(e)
-    return
+    ``template`` is a ZoneTemplate or its id. Raises PowerDNSError or ValidationError on failure.
+    """
+    if template is not None and not isinstance(template, ZoneTemplate):
+        template = ZoneTemplate.objects.filter(id=template).first() if str(template).isdigit() else None
+    zone.name = _zone_name(zone.name)
+    account_id = str(zone.account.id) if zone.account else ''
+    kind = template.kind if template is not None else zone.kind
+    nameservers = list(template.nameservers or []) if template is not None else list(zone.nameservers or [])
+    service.create_zone(zone_name=zone.name, kind=kind, account=account_id,
+                        nameservers=[normalize_content('NS', ns) for ns in nameservers])
+    zone = get_zone(zone.name)
+    if template is not None:
+        for record in RecordTemplate.objects.filter(zone_template=template):
+            record_name = str(record.name).replace("@", zone.name)
+            record_content = record.content.replace("@", zone.name)
+            create_record(zone, record_name, record.record_type, record_content, record.ttl)
+    return zone
 
 
-def create_record(zone: Zone, name: str, record_type: str, content: str, ttl: int=3600, disabled: bool=False):
+def create_record(zone: Zone, name: str, record_type: str, content: str, ttl: int = 3600, disabled: bool = False):
+    """Create the record in PowerDNS, then cache it. Raises ValidationError or PowerDNSError."""
     _record = Record(
         zone=zone,
-        name=name,
+        name=relative_name(name, zone.name),
         record_type=record_type,
-        content=content,
+        content=normalize_content(record_type, content),
         ttl=ttl,
-        disabled=disabled
+        disabled=disabled,
     )
-    logger.info(content)
-    parsed_content = content
-    if record_type in ["CNAME", "NS"]:
-        if not content.endswith('.'):
-            parsed_content = f"{content}."
-            _record.content = parsed_content
-    if record_type in ["TXT"]:
-        if not content.endswith('"'):
-            parsed_content = f'{content}"'
-            _record.content = parsed_content
-        if not content.startswith('"'):
-            parsed_content = f'"{content}'
-            _record.content = parsed_content
+    _record.full_clean()
+    validate_record(_record)
+    service.create_record(zone.name, _record_fqdn(_record.name, zone.name), record_type, _record.content,
+                          _record.ttl)
+    _record.save()
+    return _record
 
-    try:
-        _record.full_clean()
-        _record.save()
-        service.create_record(zone.name, name, record_type, parsed_content, ttl)
-    except ValidationError as e:
-        logger.error(e)
 
 def validate_ip_v4(value):
     try:
@@ -479,7 +473,8 @@ def validate_domain(value):
         r'^(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.[A-Za-z0-9-]{1,63})*$'
     )
     try:
-        if not domain_pattern.match(value):
+        # A trailing dot only marks the name as fully qualified.
+        if not domain_pattern.match(value[:-1] if value.endswith('.') else value):
             raise ValueError
     except ValueError as e:
         logger.error(e)

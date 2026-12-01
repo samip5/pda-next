@@ -4,7 +4,7 @@
 {% block app %}
 <section class="bg-neutral-800 border-1 border-neutral-700 rounded-xl shadow p-6">
   <h1 class="text-xl mb-4">Domains</h1>
-  {% if perms.pdadns.zones_view %}
+  {% if zones %}
   <table class="pda-table hidden md:table md:w-full">
       <thead>
         <tr>
@@ -61,7 +61,7 @@
       {% endfor %}
   </div>
   {% else %}
-    <p>No Permission</p>
+    <p>{% translate "You have no zones yet. Ask an administrator to add you to an account." %}</p>
   {% endif %}
 </section>
 {% endblock %}

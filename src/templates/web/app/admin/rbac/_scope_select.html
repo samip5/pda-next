@@ -1,0 +1,13 @@
+{% load i18n %}
+<select name="scope" class="pda-input">
+    <option value="">{% translate "Global (everything)" %}</option>
+    {% for group_label, items in scope_choices %}
+        {% if items %}
+        <optgroup label="{{ group_label }}">
+            {% for value, name in items %}
+                <option value="{{ value }}">{{ name }}</option>
+            {% endfor %}
+        </optgroup>
+        {% endif %}
+    {% endfor %}
+</select>

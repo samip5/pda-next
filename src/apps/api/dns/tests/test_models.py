@@ -4,8 +4,8 @@ Tests for PowerDNS Models
 from django.test import TestCase
 from django.core.exceptions import ValidationError
 
-from apps.pdadns.models.zone import Zone
-from apps.pdadns.models.record import Record
+from apps.api.dns.models.zone import Zone
+from apps.api.dns.models.record import Record
 
 
 class ZoneModelTestCase(TestCase):

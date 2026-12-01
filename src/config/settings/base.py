@@ -146,7 +146,8 @@ PROJECT_APPS = [
     "apps.api.templates.apps.ActivityConfig",
     "apps.globalSettings.apps.GlobalSettingsConfig",
     "apps.pdaAdmin",
-    "apps.pdadns"
+    "apps.pdadns",
+    "apps.rbac.apps.RBACConfig",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + PROJECT_APPS
@@ -180,6 +181,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "apps.web.context_processors.project_meta",
+                "apps.rbac.context_processors.rbac",
             ],
         },
     },
@@ -314,14 +316,18 @@ AUTHENTICATION_BACKENDS = (
     'django.contrib.auth.backends.ModelBackend',
     # `allauth` specific authentication methods, such as login by e-mail
     'allauth.account.auth_backends.AuthenticationBackend',
+    # Capability checks only (user.has_perm, template perms); authenticates nobody
+    'apps.rbac.backends.RBACBackend',
 )
 if app_settings.ldap_enable:
     AUTHENTICATION_BACKENDS = (
-        "django_auth_ldap.backend.LDAPBackend"
+        "django_auth_ldap.backend.LDAPBackend",
         # Needed to log in by username in Django admin, regardless of `allauth`
         'django.contrib.auth.backends.ModelBackend',
         # `allauth` specific authentication methods, such as login by e-mail
         'allauth.account.auth_backends.AuthenticationBackend',
+        # Capability checks only (user.has_perm, template perms); authenticates nobody
+        'apps.rbac.backends.RBACBackend',
     )
 
 # Email setup
@@ -364,6 +370,11 @@ SPECTACULAR_SETTINGS = {
     'DESCRIPTION': app_settings.site_description,
     'VERSION': app_settings.version,
     'SERVE_INCLUDE_SCHEMA': False,
+    # One schema name per shared choice set, however many serializer fields use it.
+    'ENUM_NAME_OVERRIDES': {
+        'RecordTypeEnum': 'apps.api.dns.models.record.Record.RECORD_TYPE_CHOICES',
+        'ZoneKindEnum': 'apps.api.dns.models.zone.Zone.ZONE_KIND_CHOICES',
+    },
     'SWAGGER_UI_SETTINGS': {
         'displayOperationId': True,
     },

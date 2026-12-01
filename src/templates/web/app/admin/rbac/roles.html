@@ -1,0 +1,35 @@
+{% extends "web/app/app_base.html" %}
+{% load i18n %}
+{% block app %}
+<section class="bg-neutral-800 border-1 border-neutral-700 m-2 p-4 rounded-lg shadow">
+    <h1 class="text-2xl font-semibold mb-4">{% translate "Roles" %}</h1>
+    {% if perms.role.create %}
+    <form method="post" class="pda-form flex flex-col md:flex-row gap-2 mb-4 md:items-end">
+        {% csrf_token %}
+        <div class="pda-input-group">{{ form.name.label_tag }}{{ form.name }}{{ form.name.errors }}</div>
+        <div class="pda-input-group">{{ form.description.label_tag }}{{ form.description }}{{ form.description.errors }}</div>
+        <button type="submit" class="btn btn-primary"><i class="fa fa-plus"></i> {% translate "Create role" %}</button>
+    </form>
+    {% endif %}
+    <table class="pda-table w-full">
+        <thead>
+            <tr>
+                <th>{% translate "Name" %}</th>
+                <th>{% translate "Description" %}</th>
+                <th>{% translate "Policies" %}</th>
+                <th>{% translate "Assignments" %}</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for role in roles %}
+            <tr>
+                <td><a class="text-white underline" href="{% url 'rbac:role' role.pk %}">{{ role.name }}</a>{% if role.is_system %} <span class="text-sm text-neutral-400">({% translate "built-in" %})</span>{% endif %}</td>
+                <td>{{ role.description }}</td>
+                <td>{{ role.policy_count }}</td>
+                <td>{{ role.assignment_count }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% endblock %}

@@ -1,36 +1,86 @@
 import logging
 
-from rest_framework import viewsets
+from contextlib import contextmanager
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import APIException, NotFound, ValidationError
 from rest_framework.response import Response
-from rest_framework.exceptions import NotFound, ValidationError
 from drf_spectacular.utils import extend_schema, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
 
-from apps.api.decorators import MethodPermissionMixin, method_permissions
-from apps.api.permissions import CanViewZone, CanManageZone
+from apps.rbac.drf import api_key_of, enforce, filter_allowed
 
-from .helpers import recordUpdateHelper, update_zone, get_zone, delete_zone, get_record, get_records, delete_record, \
-    create_record, get_zones
+from .client import PowerDNSError
+from .helpers import (
+    create_record, create_zone_from_template, delete_record, delete_zone, get_records, get_zone, get_zones,
+    recordUpdateHelper, relative_name, update_zone, validate_record,
+)
 from .models.record import Record
 from .models.zone import Zone
-from .serializers import ZoneSerializer
-from .serializers import RecordSerializer
+from .serializers import (
+    RecordDeleteSerializer, RecordInputSerializer, RecordSerializer, RecordUpdateSerializer, ZoneCreateSerializer,
+    ZoneSerializer, ZoneUpdateSerializer,
+)
 from .services import PowerDNSService
 from ..accounts.models import Account
 from ..activity.helpers import addActivityLog
 from ..activity.models.activity import ActionType
-from ..models import UserAPIKey
 
 logger = logging.getLogger('pda')
 
-class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
+def _api_key_name(request) -> str:
+    api_key = api_key_of(request)
+    return api_key.name if api_key else ''
+
+
+class PowerDNSUnavailable(APIException):
+    status_code = status.HTTP_502_BAD_GATEWAY
+    default_detail = 'PowerDNS did not accept the change.'
+    default_code = 'powerdns_error'
+
+
+@contextmanager
+def _powerdns_errors():
+    """Turn model validation into a 400 and a PowerDNS failure into a 502."""
+    try:
+        yield
+    except DjangoValidationError as exc:
+        raise ValidationError(exc.message_dict if hasattr(exc, 'error_dict') else exc.messages)
+    except PowerDNSError as exc:
+        raise PowerDNSUnavailable(str(exc))
+    except Exception as exc:
+        # recordUpdateHelper reports PowerDNS failures as a bare Exception.
+        if str(exc) == 'Unable to update record(s)':
+            raise PowerDNSUnavailable(str(exc))
+        raise
+
+
+def _validated(serializer_class, data):
+    serializer = serializer_class(data=data)
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
+def _pick_record(records, record_type, content=None):
+    candidates = [r for r in records if (not record_type or r.record_type == record_type)
+                  and (content is None or r.content == content)]
+    if not candidates:
+        raise NotFound('Record not found')
+    if len(candidates) > 1:
+        raise ValidationError({'old_content': 'Several records match; say which one by its content.'})
+    return candidates[0]
+
+
+class RecordViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Record.objects.all()
     serializer_class = RecordSerializer
-    permission_classes = [CanViewZone]
 
     def get_queryset(self):
         queryset = Record.objects.select_related('zone').all()
+        cached_zones = Zone.objects.filter(pk__in=queryset.values('zone_id')).select_related('account')
+        queryset = queryset.filter(zone__in=filter_allowed(self.request, 'record.view', cached_zones))
 
         # Filter by zone (by zone ID or zone name)
         zone_id = getattr(self.request, 'query_params', {}).get('zone_id', None)  # type: ignore[attr-defined]
@@ -138,6 +188,7 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
 
     @extend_schema(
         methods=['GET'],
+        operation_id="dns_zones_list",
         summary="List all zones",
         description="Get all zones. This endpoint fetches zones from PowerDNS API on-demand and returns them.",
         responses={
@@ -147,39 +198,41 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
     )
     @extend_schema(
         methods=['POST'],
+        operation_id="dns_zones_create",
         summary="Create a new zone",
         description="Create a new DNS zone in PowerDNS.",
-        request=ZoneSerializer,
+        request=ZoneCreateSerializer,
         responses={
-            200: OpenApiTypes.OBJECT,
+            201: ZoneSerializer,
+            400: OpenApiTypes.OBJECT,
+            502: OpenApiTypes.OBJECT,
         }
     )
     @action(detail=False, methods=['get', 'post'], url_path='zones')
-    #@method_permissions({'GET': [CanViewZone], 'POST': [CanManageZone]})
     def zones(self, request):
         if request.method == 'GET':
-            zones = get_zones()
+            zones = filter_allowed(request, 'zone.view', get_zones())
+            return Response(ZoneSerializer(zones, many=True).data)
 
-            serializer = ZoneSerializer(zones, many=True)
-            return Response(serializer.data)
-
-        elif request.method == 'POST':
-            zone_name = request.data.get('name', '')
-            zone_type = request.data.get('type', '')
-            zone_account = Account.objects.filter(id=request.data.get('account')).first()
-            zone_nameservers = request.data.get('nameservers', [])
-
-            api_key = UserAPIKey.objects.filter(prefix=request.headers.get("Authorization").strip("Api-Key ").split('.',1)[0]).first()
-            addActivityLog(ActionType.ZONE_CREATE, f"{zone_name} created", request.user, api_key.name, True)
-
-            service = PowerDNSService()
-            resp = service.create_zone(zone_name=zone_name, kind=zone_type, account=str(zone_account.id),
-                                       nameservers=zone_nameservers)
-
-            return Response(resp)
+        data = _validated(ZoneCreateSerializer, request.data)
+        account = None
+        if data.get('account'):
+            account = Account.objects.filter(id=data['account']).first()
+            if account is None:
+                raise ValidationError({'account': 'No such account.'})
+        enforce(request, 'zone.create', account)
+        zone_name = data['name'] if data['name'].endswith('.') else f"{data['name']}."
+        with _powerdns_errors():
+            if Zone.objects.filter(name=zone_name).exists() or PowerDNSService().get_zone(zone_name):
+                raise ValidationError({'name': 'A zone with this name already exists.'})
+            new_zone = Zone(name=zone_name, kind=data['type'], account=account, nameservers=data['nameservers'])
+            created = create_zone_from_template(new_zone)
+        addActivityLog(ActionType.ZONE_CREATE, f"{zone_name} created", 'Via API', request.user, _api_key_name(request), True)
+        return Response(ZoneSerializer(created).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(
         methods=['GET'],
+        operation_id="dns_zone_retrieve",
         summary="Retrieve a specific zone",
         description="Get zone details by zone name. Fetches from PowerDNS API on-demand.",
         parameters=[
@@ -198,6 +251,7 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
     )
     @extend_schema(
         methods=['POST'],
+        operation_id="dns_zone_update",
         summary="Update a zone",
         description="Update zone settings (account, nameservers, DNSSEC).",
         parameters=[
@@ -209,13 +263,17 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
                 required=True,
             ),
         ],
-        request=ZoneSerializer,
+        request=ZoneUpdateSerializer,
         responses={
-            200: OpenApiTypes.OBJECT,
+            200: ZoneSerializer,
+            400: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+            502: OpenApiTypes.OBJECT,
         }
     )
     @extend_schema(
         methods=['DELETE'],
+        operation_id="dns_zone_destroy",
         summary="Delete a zone",
         description="Delete a zone from PowerDNS.",
         parameters=[
@@ -228,43 +286,48 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
             ),
         ],
         responses={
-            200: OpenApiTypes.OBJECT,
+            204: None,
+            404: OpenApiTypes.OBJECT,
+            502: OpenApiTypes.OBJECT,
         }
     )
     @action(detail=False, methods=['get', 'post', 'delete'], url_path='zones/(?P<zone_name>[^/]+)')
-    @method_permissions({'GET': [CanViewZone], 'POST': [CanManageZone], 'DELETE': [CanManageZone]})
     def zone(self, request, zone_name=None):
-        if not zone_name.endswith('.'):
-            zone_name = f"{zone_name}."
-
         zone = get_zone(zone_name)
+        enforce(request, {'GET': 'zone.view', 'POST': 'zone.edit', 'DELETE': 'zone.delete'}[request.method], zone)
         if request.method == 'GET':
-            serializer = ZoneSerializer(zone, many=False)
-            return Response(serializer.data)
-        elif request.method == 'POST':
-            zone_account = Account.objects.filter(id=request.data.get('account')).first()
-            if not zone_account:
-                zone_account = zone.account
+            return Response(ZoneSerializer(zone).data)
 
-            updatedZone = Zone(
+        if request.method == 'POST':
+            data = _validated(ZoneUpdateSerializer, request.data)
+            account = zone.account
+            if 'account' in data:
+                account = Account.objects.filter(id=data['account']).first() if data['account'] else None
+                if data['account'] and account is None:
+                    raise ValidationError({'account': 'No such account.'})
+                if account is not None and account.pk != zone.account_id:
+                    # Moving a zone puts it under another account's control.
+                    enforce(request, 'zone.create', account)
+            updated_zone = Zone(
                 name=zone.name,
-                account=zone_account,
-                nameservers=request.data.get('nameservers', zone.nameservers),
-                dnssec=request.data.get('dnssec', zone.dnssec)
+                kind=zone.kind,
+                account=account,
+                nameservers=data.get('nameservers', zone.nameservers),
+                dnssec=data.get('dnssec', zone.dnssec),
             )
-            api_key = UserAPIKey.objects.filter(prefix=request.headers.get("Authorization").strip("Api-Key ").split('.',1)[0]).first()
-            addActivityLog(ActionType.ZONE_UPDATE, f"{zone.name} updated", request.user, api_key.name, True)
+            if update_zone(updated_zone) is False:
+                raise PowerDNSUnavailable()
+            addActivityLog(ActionType.ZONE_UPDATE, f"{zone.name} updated", 'Via API', request.user, _api_key_name(request), True)
+            return Response(ZoneSerializer(Zone.objects.get(name=zone.name)).data)
 
-            resp = update_zone(updatedZone)
-            return Response(resp)
-        elif request.method == 'DELETE':
-            api_key = UserAPIKey.objects.filter(prefix=request.headers.get("Authorization").strip("Api-Key ").split('.',1)[0]).first()
-            addActivityLog(ActionType.ZONE_DELETE, f"{zone.name} deleted", request.user, api_key.name, True)
-            resp = delete_zone(zone.name)
-            return Response(resp)
+        if not delete_zone(zone.name):
+            raise PowerDNSUnavailable()
+        addActivityLog(ActionType.ZONE_DELETE, f"{zone.name} deleted", 'Via API', request.user, _api_key_name(request), True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @extend_schema(
         methods=['GET'],
+        operation_id="dns_zone_records_list",
         summary="List all records for a zone",
         description="Get all DNS records for a specific zone. Fetches from PowerDNS API on-demand.",
         parameters=[
@@ -283,6 +346,7 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
     )
     @extend_schema(
         methods=['POST'],
+        operation_id="dns_zone_records_create",
         summary="Create a new DNS record",
         description="Create a new DNS record in a zone.",
         parameters=[
@@ -294,46 +358,33 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
                 required=True,
             ),
         ],
-        request=RecordSerializer,
+        request=RecordInputSerializer,
         responses={
-            200: RecordSerializer,
+            201: RecordSerializer,
+            502: OpenApiTypes.OBJECT,
             400: OpenApiTypes.OBJECT,
             404: OpenApiTypes.OBJECT,
         }
     )
     @action(detail=False, methods=['get', 'post'], url_path='zones/(?P<zone_name>[^/]+)/records')
-    #@method_permissions({'GET': [CanViewZone], 'POST': [CanManageZone]})
     def zone_records(self, request, zone_name=None):
+        zone = get_zone(zone_name)
         if request.method == 'GET':
-            zone = get_zone(zone_name)
-            records = get_records(zone.name)
+            enforce(request, 'record.view', zone)
+            return Response(RecordSerializer(get_records(zone.name), many=True).data)
 
-            serializer = RecordSerializer(records, many=True)
-            return Response(serializer.data)
-        elif request.method == 'POST':
-            zone = get_zone(zone_name)
-
-            record = Record(
-                zone=zone,
-                name=request.data.get('name'),
-                record_type=request.data.get('record_type'),
-                content=request.data.get('content'),
-                ttl=request.data.get('ttl', '3600'),
-                disabled=request.data.get('disabled', 'false'),
-            )
-            try:
-                record.full_clean()
-            except ValidationError as e:
-                return Response("Error Validating record", 400)
-
-            api_key = UserAPIKey.objects.filter(prefix=request.headers.get("Authorization").strip("Api-Key ").split('.',1)[0]).first()
-            addActivityLog(ActionType.RECORD_CREATE, f"({record.record_type}) {record.name} - {zone.name} created", request.user, api_key.name, True)
-
-            create_record(zone, record.name, record.record_type, record.content, record.ttl)
-            return Response(RecordSerializer(record).data)
+        enforce(request, 'record.create', zone)
+        data = _validated(RecordInputSerializer, request.data)
+        with _powerdns_errors():
+            record = create_record(zone, data['name'], data['record_type'], data['content'], data['ttl'],
+                                   data['disabled'])
+        addActivityLog(ActionType.RECORD_CREATE, f"({record.record_type}) {record.name} - {zone.name} created",
+                       'Via API', request.user, _api_key_name(request), True)
+        return Response(RecordSerializer(record).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(
         methods=['GET'],
+        operation_id="dns_zone_record_retrieve",
         summary="Get records by name",
         description="Get all DNS records with a specific name in a zone.",
         parameters=[
@@ -359,8 +410,9 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
     )
     @extend_schema(
         methods=['POST'],
+        operation_id="dns_zone_record_update",
         summary="Update a DNS record",
-        description="Update an existing DNS record. Requires old_record_type if multiple records exist with the same name.",
+        description="Update an existing DNS record; fields left out keep their value. old_record_type and old_content pick the record when several share the name.",
         parameters=[
             OpenApiParameter(
                 name='zone_name',
@@ -377,17 +429,19 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
                 required=True,
             ),
         ],
-        request=RecordSerializer,
+        request=RecordUpdateSerializer,
         responses={
             200: OpenApiTypes.OBJECT,
             404: OpenApiTypes.OBJECT,
-            500: OpenApiTypes.OBJECT,
+            400: OpenApiTypes.OBJECT,
+            502: OpenApiTypes.OBJECT,
         }
     )
     @extend_schema(
         methods=['DELETE'],
+        operation_id="dns_zone_record_destroy",
         summary="Delete a DNS record",
-        description="Delete a DNS record from a zone. Requires record_type in request body.",
+        description="Delete a DNS record from a zone. Requires record_type, and content when several records share the name and type.",
         parameters=[
             OpenApiParameter(
                 name='zone_name',
@@ -404,66 +458,56 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
                 required=True,
             ),
         ],
-        request=RecordSerializer,
+        request=RecordDeleteSerializer,
         responses={
-            200: OpenApiTypes.STR,
+            204: None,
+            400: OpenApiTypes.OBJECT,
             404: OpenApiTypes.OBJECT,
         }
     )
     @action(detail=False, methods=['get', 'post','delete'], url_path='zones/(?P<zone_name>[^/]+)/records/(?P<record_id>[^/]+)')
-    #@method_permissions({'GET': [CanViewZone], 'POST': [CanManageZone], 'DELETE': [CanManageZone]})
     def zone_record(self, request, zone_name=None, record_id=None):
         zone = get_zone(zone_name)
-        records = get_records(zone.name)
+        enforce(request, {'GET': 'record.view', 'POST': 'record.edit', 'DELETE': 'record.delete'}[request.method], zone)
+        wanted = relative_name(record_id, zone.name).lower()
+        matching = [r for r in get_records(zone.name) if r.name.lower() == wanted]
 
         if request.method == 'GET':
-            matching_records = [r for r in records if r.name.lower() == record_id.lower()]
-            serializer = RecordSerializer(matching_records, many=True)
-            return Response(serializer.data)
-        elif request.method == 'POST':
-            matching_records = []
-            if request.data.get('old_record_type'):
-                matching_records = [r for r in records if r.name.lower() == record_id.lower() and r.record_type == request.data.get('old_record_type')]
-            else:
-                matching_records = [r for r in records if r.name.lower() == record_id.lower() and r.record_type == request.data.get('record_type')]
-            try:
-                old_record = matching_records[0]
-            except IndexError:
-                return Response("Record not found", 404)
+            if not matching:
+                raise NotFound('Record not found')
+            return Response(RecordSerializer(matching, many=True).data)
+
+        if request.method == 'POST':
+            data = _validated(RecordUpdateSerializer, request.data)
+            old_record = _pick_record(matching, data.get('old_record_type') or data.get('record_type'),
+                                      data.get('old_content'))
             new_record = Record(
                 zone=zone,
-                name=request.data.get('name'),
-                record_type=request.data.get('record_type'),
-                content=request.data.get('content'),
-                ttl=request.data.get('ttl'),
-                disabled=request.data.get('disabled'),
+                name=relative_name(data.get('name', old_record.name), zone.name),
+                record_type=data.get('record_type', old_record.record_type),
+                content=data.get('content', old_record.content),
+                ttl=data.get('ttl', old_record.ttl),
+                disabled=data.get('disabled', old_record.disabled),
             )
-            try:
-                api_key = UserAPIKey.objects.filter(
-                    prefix=request.headers.get("Authorization").strip("Api-Key ").split('.', 1)[0]).first()
-                addActivityLog(ActionType.RECORD_UPDATE, f"({new_record.record_type}) {new_record.name} - {zone.name} updated",
-                               request.user, api_key.name, True)
+            with _powerdns_errors():
+                new_record.full_clean()
+                validate_record(new_record)
+                recordUpdateHelper(zone.name, old_record, new_record)
+            addActivityLog(ActionType.RECORD_UPDATE, f"({new_record.record_type}) {new_record.name} - {zone.name} updated",
+                           'Via API', request.user, _api_key_name(request), True)
+            return Response(RecordSerializer(new_record).data)
 
-                response = recordUpdateHelper(zone.name, old_record, new_record)
-                return Response(response)
-            except Exception as e:
-                return Response(str(e), 500)
-
-        elif request.method == 'DELETE':
-            matching_records = [r for r in records if r.name.lower() == record_id.lower() and r.record_type == request.data.get('record_type')]
-            try:
-                oldRecord = matching_records[0]
-                api_key = UserAPIKey.objects.filter(
-                    prefix=request.headers.get("Authorization").strip("Api-Key ").split('.', 1)[0]).first()
-                addActivityLog(ActionType.RECORD_DELETE, f"({oldRecord.record_type}) {oldRecord.name} - {zone_name} deleted",
-                               request.user, api_key.name, True)
-                delete_record(zone_name, oldRecord)
-                return Response("Record Deleted", 200)
-            except IndexError:
-                return Response("Record not found", 404)
+        data = _validated(RecordDeleteSerializer, request.data or request.query_params)
+        old_record = _pick_record(matching, data['record_type'], data.get('content'))
+        if not delete_record(zone.name, old_record):
+            raise PowerDNSUnavailable()
+        addActivityLog(ActionType.RECORD_DELETE, f"({old_record.record_type}) {old_record.name} - {zone.name} deleted",
+                       'Via API', request.user, _api_key_name(request), True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @extend_schema(
         methods=['POST'],
+        operation_id="dns_zone_dnssec_create",
         summary="Enable DNSSEC for a zone",
         description="Generate and enable DNSSEC keys for a zone.",
         parameters=[
@@ -476,11 +520,14 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
             ),
         ],
         responses={
-            200: OpenApiTypes.OBJECT,
+            201: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+            502: OpenApiTypes.OBJECT,
         }
     )
     @extend_schema(
         methods=['DELETE'],
+        operation_id="dns_zone_dnssec_destroy",
         summary="Disable DNSSEC for a zone",
         description="Disable DNSSEC for a zone.",
         parameters=[
@@ -493,16 +540,19 @@ class RecordViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
             ),
         ],
         responses={
-            200: OpenApiTypes.OBJECT,
+            204: None,
+            404: OpenApiTypes.OBJECT,
+            502: OpenApiTypes.OBJECT,
         }
     )
     @action(detail=False, methods=['post', 'delete'], url_path='zones/(?P<zone_name>[^/]+)/dnssec')
-    @method_permissions({'POST': [CanManageZone], 'DELETE': [CanManageZone]})
     def dnssec(self, request, zone_name=None):
+        zone = get_zone(zone_name)
+        enforce(request, 'zone.dnssec_edit', zone)
         service = PowerDNSService()
-        if request.method == 'POST':
-            resp = service.dnssec_keys(zone_name)
-            return Response(resp)
-        elif request.method == 'DELETE':
-            resp = service.disable_dnssec(zone_name)
-            return Response(resp)
+        with _powerdns_errors():
+            if request.method == 'POST':
+                return Response(service.create_dnssec_key(zone.name), status=status.HTTP_201_CREATED)
+            service.disable_dnssec(zone.name)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+

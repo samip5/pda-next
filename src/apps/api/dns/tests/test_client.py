@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch, MagicMock
 from django.test import TestCase, override_settings
 import requests
 
-from apps.pdadns.client import (
+from apps.api.dns.client import (
     PowerDNSClient,
     PowerDNSError,
     PowerDNSConnectionError,
@@ -29,7 +29,7 @@ class PowerDNSClientTestCase(TestCase):
     
     def test_init_with_config(self):
         """Test client initialization with config values"""
-        with patch('apps.pdadns.client.app_settings') as mock_settings:
+        with patch('apps.api.dns.client.app_settings') as mock_settings:
             mock_settings.powerdns_api_url = 'http://test:8081/api/v1'
             mock_settings.powerdns_api_key = 'config-key'
             mock_settings.powerdns_api_timeout = 60
@@ -41,7 +41,7 @@ class PowerDNSClientTestCase(TestCase):
     
     def test_init_missing_url(self):
         """Test client initialization fails without API URL"""
-        with patch('apps.pdadns.client.app_settings') as mock_settings:
+        with patch('apps.api.dns.client.app_settings') as mock_settings:
             mock_settings.powerdns_api_url = ''
             mock_settings.powerdns_api_key = 'key'
             
@@ -50,7 +50,7 @@ class PowerDNSClientTestCase(TestCase):
     
     def test_init_missing_key(self):
         """Test client initialization fails without API key"""
-        with patch('apps.pdadns.client.app_settings') as mock_settings:
+        with patch('apps.api.dns.client.app_settings') as mock_settings:
             mock_settings.powerdns_api_url = 'http://test/api/v1'
             mock_settings.powerdns_api_key = ''
             
@@ -62,7 +62,7 @@ class PowerDNSClientTestCase(TestCase):
         client = PowerDNSClient(api_url='http://test/api/v1', api_key='key')
         self.assertEqual(client.api_url, 'http://test/api/v1/')
     
-    @patch('apps.pdadns.client.requests.Session')
+    @patch('apps.api.dns.client.requests.Session')
     def test_get_servers(self, mock_session_class):
         """Test getting list of servers"""
         mock_session = MagicMock()
@@ -80,7 +80,7 @@ class PowerDNSClientTestCase(TestCase):
         self.assertEqual(result, [{'id': 'localhost', 'type': 'Server'}])
         mock_session.request.assert_called_once()
     
-    @patch('apps.pdadns.client.requests.Session')
+    @patch('apps.api.dns.client.requests.Session')
     def test_get_zone(self, mock_session_class):
         """Test getting a zone"""
         mock_session = MagicMock()
@@ -102,7 +102,7 @@ class PowerDNSClientTestCase(TestCase):
         self.assertEqual(result['name'], 'example.com.')
         self.assertEqual(result['kind'], 'Native')
     
-    @patch('apps.pdadns.client.requests.Session')
+    @patch('apps.api.dns.client.requests.Session')
     def test_get_zone_not_found(self, mock_session_class):
         """Test getting a non-existent zone"""
         mock_session = MagicMock()
@@ -118,7 +118,7 @@ class PowerDNSClientTestCase(TestCase):
         with self.assertRaises(PowerDNSNotFoundError):
             client.get_zone('nonexistent.com.')
     
-    @patch('apps.pdadns.client.requests.Session')
+    @patch('apps.api.dns.client.requests.Session')
     def test_get_zone_unauthorized(self, mock_session_class):
         """Test getting a zone with invalid API key"""
         mock_session = MagicMock()
@@ -134,7 +134,7 @@ class PowerDNSClientTestCase(TestCase):
         with self.assertRaises(PowerDNSUnauthorizedError):
             client.get_zone('example.com.')
     
-    @patch('apps.pdadns.client.requests.Session')
+    @patch('apps.api.dns.client.requests.Session')
     def test_create_zone(self, mock_session_class):
         """Test creating a zone"""
         mock_session = MagicMock()
@@ -163,7 +163,7 @@ class PowerDNSClientTestCase(TestCase):
         self.assertEqual(call_args[1]['method'], 'POST')
         self.assertIn('nameservers', call_args[1]['json'])
     
-    @patch('apps.pdadns.client.requests.Session')
+    @patch('apps.api.dns.client.requests.Session')
     def test_create_record(self, mock_session_class):
         """Test creating a DNS record"""
         mock_session = MagicMock()
@@ -197,7 +197,7 @@ class PowerDNSClientTestCase(TestCase):
         # Should have called GET (get_zone) and PATCH (create_record)
         self.assertEqual(mock_session.request.call_count, 2)
     
-    @patch('apps.pdadns.client.requests.Session')
+    @patch('apps.api.dns.client.requests.Session')
     def test_delete_zone(self, mock_session_class):
         """Test deleting a zone"""
         mock_session = MagicMock()
@@ -215,7 +215,7 @@ class PowerDNSClientTestCase(TestCase):
         call_args = mock_session.request.call_args
         self.assertEqual(call_args[1]['method'], 'DELETE')
     
-    @patch('apps.pdadns.client.requests.Session')
+    @patch('apps.api.dns.client.requests.Session')
     def test_connection_error(self, mock_session_class):
         """Test handling connection errors"""
         mock_session = MagicMock()
@@ -227,7 +227,7 @@ class PowerDNSClientTestCase(TestCase):
         with self.assertRaises(PowerDNSConnectionError):
             client.get_zone('example.com.')
     
-    @patch('apps.pdadns.client.requests.Session')
+    @patch('apps.api.dns.client.requests.Session')
     def test_timeout_error(self, mock_session_class):
         """Test handling timeout errors"""
         mock_session = MagicMock()

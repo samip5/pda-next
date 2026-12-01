@@ -9,7 +9,8 @@ A PowerDNS web interface.
 ## Features
 - Provides forward and reverse zone management (forward zones should be working)
 - Provides zone templating features (Should be working needs testing)
-- Provides user management with role based access control (WIP)
+- Provides user management with role based access control: roles and allow/deny policies for users,
+  groups and API keys, limited to an account, zone or template when needed (needs testing)
 - Provides zone specific access control (Should be working)
 - Provides activity logging (WIP Basic done but want more verbose)
 - Authentication:

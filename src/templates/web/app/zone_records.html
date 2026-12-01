@@ -6,10 +6,9 @@
 {% block app %}
 <section class="bg-neutral-800 border-1 border-neutral-700 rounded-xl shadow p-6">
   <a class="btn btn-secondary" href="/dns/"><span class="pg-icon"><i class="fa fa-arrow-left"></i></span> Back </a>
-  {% if perms.pdadns.zones_view %}
-
   <h1 class="my-4 text-xl">Records for {{ id }}</h1>
 
+  {% if can.record_create %}
   {% modal id="create-record" title="Create Record" size="md" %}
     {% modaltrigger %}
         <button @click="open = true" class="btn btn-primary mb-4">
@@ -50,6 +49,7 @@
         <button @click="open = false" class="btn btn-secondary">Close</button>
     {% endmodalfooter %}
   {% endmodal %}
+  {% endif %}
 
   <table class="pda-table w-full">
       <thead>
@@ -74,9 +74,12 @@
             <td class="max-width-500 long-content">{{ record.content }}</td>
             <td>{{ record.comments }}</td>
             <td class="flex flex-row gap-2">
+                {% if can.record_edit %}
                 <button class="btn btn-warning py-1 px-2" @click="recordEditOpen= !recordEditOpen">
                     <span class="pg-icon"><i class="fa fa-pencil-square"></i></span>
                 </button>
+                {% endif %}
+                {% if can.record_delete %}
                 {% modal id="delete-record" title="Delete DNS Record" size="md" %}
                     {% modaltrigger %}
                         <button @click="open = true" class="btn btn-danger">
@@ -100,8 +103,10 @@
                         <button @click="open = false" class="btn btn-secondary">Close</button>
                     {% endmodalfooter %}
                 {% endmodal %}
+                {% endif %}
             </td>
         </tr>
+        {% if can.record_edit %}
         <tr x-show="recordEditOpen" x-transition>
             <td colspan="7">
                 <form method="post" class="flex flex-col w-full bg-neutral-900 border-1 border-neutral-700 rounded-md p-4 text-left">
@@ -157,10 +162,10 @@
                 </form>
             </td>
         </tr>
+        {% endif %}
       </tbody>
       {% endif %}
       {% endfor %}
   </table>
-  {% endif %}
 </section>
 {% endblock %}

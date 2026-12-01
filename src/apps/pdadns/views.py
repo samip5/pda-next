@@ -1,12 +1,10 @@
 import logging
 
 from django.contrib.auth.decorators import login_required
+from django.http import Http404
 from django.shortcuts import render, redirect
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.http import require_POST
-from rest_framework.exceptions import ValidationError
-from django.db.models import Q
-from apps.api.accounts.models import Account
 from apps.api.activity.helpers import addActivityLog, mergeActivityDetails, getFieldDetails
 from apps.api.activity.models.activity import ActionType
 from apps.api.dns.helpers import recordUpdateHelper, get_zones, get_zone, get_records, delete_record, create_record, \
@@ -16,6 +14,8 @@ from apps.api.dns.services import PowerDNSService
 from django.contrib import messages
 
 from apps.globalSettings.utils import get_setting
+from apps.rbac import engine
+from apps.rbac.decorators import require
 
 """
 Frontend Views
@@ -23,9 +23,7 @@ Frontend Views
 
 @login_required
 def domains(request):
-    zone_instances = get_zones()
-    accounts = Account.objects.filter(Q(members=request.user) | Q(owner=request.user))
-    zone_instances = zone_instances.filter(account__in=accounts)
+    zone_instances = engine.filter_allowed(request.user, 'zone.view', get_zones())
 
     return render(
         request,
@@ -46,11 +44,12 @@ def domain(request, id):
     if not zone_name.endswith('.'):
         zone_name = f"{zone_name}."
 
-    zone = get_zone(zone_name)
+    zone = _visible_zone(request, zone_name)
 
     if request.method == "POST":
 
         if request.POST.get('formName') == "createForm":
+            require(request, 'record.create', zone)
             recordCreate = Record(
                 zone=zone,
                 name=request.POST.get('name'),
@@ -62,11 +61,6 @@ def domain(request, id):
             new_record_name = recordCreate.name
             if recordCreate.name == "@":
                 new_record_name = zone.name
-            try:
-                recordCreate.full_clean()
-            except ValidationError as e:
-                messages.add_message(request, messages.WARNING, f"{e}")
-
             try:
                 if recordCreate.record_type in ["A", "AAAA", "CNAME", "NS"]:
                     validate_record(recordCreate)
@@ -85,6 +79,7 @@ def domain(request, id):
             except Exception as e:
                 messages.add_message(request, messages.WARNING, f"{e}")
         elif request.POST.get('formName') == "editForm":
+            require(request, 'record.edit', zone)
             newRecord = Record(
                 zone=zone,
                 name=request.POST.get('name'),
@@ -136,6 +131,10 @@ def domain(request, id):
             "zone": zone,
             "records": record_instances,
             "setting_record_types": setting_record_types,
+            "can": {
+                f'record_{action}': engine.has_perm(request.user, f'record.{action}', zone)
+                for action in ('create', 'edit', 'delete')
+            },
         },
     )
 @login_required
@@ -144,11 +143,16 @@ def delete_record_view(request, id):
     zone_name = id
     if not zone_name.endswith('.'):
         zone_name = f"{zone_name}."
-    request.POST.get('record_type')
-    zone = get_zone(zone_name)
+    zone = _visible_zone(request, zone_name)
+    require(request, 'record.delete', zone)
     records = get_records(zone_name)
     record = records.filter(record_type=request.POST.get('record_type'), name=request.POST.get('name'), content=request.POST.get('content')).first()
-    delete_record(zone_name=zone.name, record=record)
+    if record is None:
+        messages.add_message(request, messages.WARNING, _("That record no longer exists."))
+        return redirect('pdadns:domain', id)
+    if not delete_record(zone_name=zone.name, record=record):
+        messages.add_message(request, messages.ERROR, _("PowerDNS did not delete the record."))
+        return redirect('pdadns:domain', id)
     details_fields = {
         "zone": zone.name,
         "name": record.name,
@@ -159,3 +163,11 @@ def delete_record_view(request, id):
     details = mergeActivityDetails(getFieldDetails(details_fields))
     addActivityLog(ActionType.RECORD_DELETE, f"({record.record_type}) {record.name} - {zone.name} deleted", details, request.user)
     return redirect('pdadns:domain', id)
+
+
+def _visible_zone(request, zone_name):
+    """The zone, or a 404 when the user may not see its records (whether it exists stays hidden)."""
+    zone = get_zone(zone_name)
+    if not engine.has_perm(request.user, 'record.view', zone):
+        raise Http404
+    return zone

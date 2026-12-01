@@ -18,8 +18,3 @@ class AccountSerializer(serializers.ModelSerializer):
             'mail'
         ]
         read_only_fields = ['id']
-
-    def get_fqdn(self, obj):
-        """Get fully qualified domain name"""
-        return obj.get_fqdn()
-

@@ -2,7 +2,7 @@ import json
 
 from allauth.socialaccount.models import SocialApp
 from django import forms
-from django.contrib.auth.models import Permission, Group
+from django.contrib.auth.models import Group
 
 from apps.api.accounts.models import Account
 from apps.api.dns.models import Zone
@@ -95,18 +95,6 @@ class UserForm(forms.ModelForm):
             'is_active': forms.CheckboxInput(),
         }
 
-class UserPermissionsForm(forms.ModelForm):
-    user_permissions = forms.ModelMultipleChoiceField(
-        queryset=Permission.objects.all(),
-        required=False,
-        widget=forms.SelectMultiple(attrs={'id': 'all-permissions', 'size': 10}),
-        label="Permissions"
-    )
-
-    class Meta:
-        model = CustomUser
-        fields = ['user_permissions']
-
 class UserGroupsForm(forms.ModelForm):
     user_groups = forms.ModelMultipleChoiceField(
         queryset=Group.objects.all(),
@@ -126,18 +114,6 @@ class GroupForm(forms.ModelForm):
         widgets = {
             'name': forms.TextInput(),
         }
-
-class GroupPermissionsForm(forms.ModelForm):
-    permissions = forms.ModelMultipleChoiceField(
-        queryset=Permission.objects.all(),
-        required=False,
-        widget=forms.SelectMultiple(attrs={'id': 'all-permissions', 'size': 10}),
-        label="Permissions"
-    )
-    class Meta:
-        model = Group
-        fields = ['permissions']
-
 
 class SocialAppForm(forms.ModelForm):
     class Meta:

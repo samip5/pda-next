@@ -1,31 +1,49 @@
-from rest_framework import viewsets
+import uuid
+
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from drf_spectacular.utils import extend_schema, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
 
-from apps.api.decorators import MethodPermissionMixin, method_permissions
-from apps.api.permissions import CanViewAccount, CanManageAccount, CanViewZone, CanManageZone
+from rest_framework.exceptions import NotFound
 
-from .helpers import updateAccount
+from apps.rbac.drf import api_key_of, enforce, filter_allowed
+
 from .models.account import Account
 from .serializers import AccountSerializer
 from ..activity.helpers import addActivityLog
 from ..activity.models.activity import ActionType
-from ..dns.models import Zone
+from ..dns.helpers import get_zones
 from ..dns.serializers import ZoneSerializer
-from ..dns.services import PowerDNSService
-from ..models import UserAPIKey
 
 
-class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
-    
+def _api_key_name(request) -> str:
+    api_key = api_key_of(request)
+    return api_key.name if api_key else ''
+
+
+def _visible_accounts(request, queryset):
+    return queryset.filter(pk__in=[a.pk for a in filter_allowed(request, 'account.view', queryset)])
+
+
+def _account_or_404(account_id):
+    try:
+        account = Account.objects.filter(id=uuid.UUID(str(account_id))).first()
+    except ValueError:
+        account = None
+    if account is None:
+        raise NotFound('Account not found')
+    return account
+
+
+class AccountViewSet(viewsets.ReadOnlyModelViewSet):
+
     queryset = Account.objects.all()
     serializer_class = AccountSerializer
-    permission_classes = [CanViewAccount]
 
     def get_queryset(self):
-        queryset = Account.objects.all()
+        queryset = _visible_accounts(self.request, Account.objects.all())
 
         # Filter by record name
         name = getattr(self.request, 'query_params', {}).get('name', None)  # type: ignore[attr-defined]
@@ -73,6 +91,7 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
 
     @extend_schema(
         methods=['GET'],
+        operation_id="accounts_manage_list",
         summary="List all accounts (manage endpoint)",
         description="List all accounts (same as list endpoint).",
         responses={
@@ -81,35 +100,35 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
     )
     @extend_schema(
         methods=['POST'],
+        operation_id="accounts_manage_create",
         summary="Create a new account",
         description="Create a new account with the specified name.",
         request=AccountSerializer,
         responses={
-            200: AccountSerializer,
+            201: AccountSerializer,
+            400: OpenApiTypes.OBJECT,
         },
     )
     @action(detail=False, methods=['get', 'post'], url_path='manage')
-    #@method_permissions({'GET': [CanViewAccount], 'POST': [CanManageAccount]})
     def accounts(self, request):
         if request.method == 'GET':
-            serializer = AccountSerializer(Account.objects.all(), many=True)
+            serializer = AccountSerializer(_visible_accounts(request, Account.objects.all()), many=True)
             return Response(serializer.data)
         elif request.method == 'POST':
-            account_name = request.data.get('name', '')
-            account = Account.objects.create(
-                name=account_name,
-            )
-            api_key = UserAPIKey.objects.filter(
-                prefix=request.headers.get("Authorization").strip("Api-Key ").split('.', 1)[0]).first()
+            enforce(request, 'account.create')
+            serializer = AccountSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            account = serializer.save()
+            account_name = account.name
             addActivityLog(ActionType.ACCOUNT_CREATE,
                            f"{account_name} created",
-                           request.user, api_key.name, True)
+                           'Via API', request.user, _api_key_name(request), True)
 
-            serializer = AccountSerializer(account)
-            return Response(serializer.data)
+            return Response(AccountSerializer(account).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(
         methods=['GET'],
+        operation_id="accounts_manage_account_retrieve",
         summary="Retrieve a specific account by ID",
         description="Retrieve account details by account ID.",
         parameters=[
@@ -128,6 +147,7 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
     )
     @extend_schema(
         methods=['POST'],
+        operation_id="accounts_manage_account_update",
         summary="Update an existing account",
         description="Update account details. All fields are optional.",
         parameters=[
@@ -146,6 +166,7 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
     )
     @extend_schema(
         methods=['DELETE'],
+        operation_id="accounts_manage_account_destroy",
         summary="Delete an account",
         description="Delete an account by ID.",
         parameters=[
@@ -158,12 +179,11 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
             ),
         ],
         responses={
-            200: OpenApiTypes.STR,
+            204: None,
             404: OpenApiTypes.OBJECT,
         },
     )
     @action(detail=False, methods=['get', 'post', 'delete'], url_path='manage/(?P<user_id>[^/]+)')
-    #@method_permissions({'GET': [CanViewAccount], 'POST': [CanManageAccount], 'DELETE': [CanManageAccount]})
     def account(self, request, user_id=None):
         """
         Manage a specific account by ID.
@@ -187,7 +207,7 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
                 404 Not Found: Account does not exist or user lacks access
 
             Permissions:
-                - Requires CanViewAccount (account membership)
+                - Requires account.view on the account
 
         POST /api/v1/accounts/manage/{user_id}/
             Update an existing account.
@@ -214,7 +234,7 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
                 }
 
             Permissions:
-                - Requires CanManageAccount (account admin/owner role)
+                - Requires account.edit (POST) or account.delete (DELETE) on the account
 
         DELETE /api/v1/accounts/manage/{user_id}/
             Delete an account.
@@ -228,36 +248,37 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
                 404 Not Found: Account does not exist or user lacks access
 
             Permissions:
-                - Requires CanManageAccount (account admin/owner role)
+                - Requires account.delete on the account
         """
+        target = _account_or_404(user_id)
+        enforce(request, {'GET': 'account.view', 'POST': 'account.edit', 'DELETE': 'account.delete'}[request.method], target)
         if request.method == 'GET':
-            account = Account.objects.filter(id=user_id).first()
+            account = target
             serializer = AccountSerializer(account, many=False)
             return Response(serializer.data)
 
         elif request.method == 'POST':
-            account = updateAccount(user_id, request.data.get('name'), request.data.get('description'), request.data.get('contact'), request.data.get('mail'))
-            api_key = UserAPIKey.objects.filter(
-                prefix=request.headers.get("Authorization").strip("Api-Key ").split('.', 1)[0]).first()
+            serializer = AccountSerializer(target, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            account = serializer.save()
             addActivityLog(ActionType.ACCOUNT_UPDATE,
                            f"{request.data.get('name')} updated",
-                           request.user, api_key.name, True)
+                           'Via API', request.user, _api_key_name(request), True)
             serializer = AccountSerializer(account)
             return Response(serializer.data)
 
         elif request.method == 'DELETE':
-            account = Account.objects.filter(id=user_id).first()
-            api_key = UserAPIKey.objects.filter(
-                prefix=request.headers.get("Authorization").strip("Api-Key ").split('.', 1)[0]).first()
+            account = target
             addActivityLog(ActionType.ACCOUNT_DELETE,
                            f"{account} deleted",
-                           request.user, api_key.name, True)
+                           'Via API', request.user, _api_key_name(request), True)
             account.delete()
-            return Response("Account deleted")
+            return Response(status=status.HTTP_204_NO_CONTENT)
 
 
     @extend_schema(
         methods=['GET'],
+        operation_id="accounts_manage_account_zones_list",
         summary="List zones for an account",
         description="List all zones associated with a specific account.",
         parameters=[
@@ -273,11 +294,10 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
             200: ZoneSerializer,
         },
     )
-    @action(detail=False, methods=['get', 'post', 'delete'], url_path='manage/(?P<user_id>[^/]+)/zones')
-    #@method_permissions({'GET': [CanViewZone], 'POST': [CanManageZone], 'DELETE': [CanManageZone]})
+    @action(detail=False, methods=['get'], url_path='manage/(?P<user_id>[^/]+)/zones')
     def account_zones(self, request, user_id=None):
         """
-        Manage zones for a specific account.
+        List the zones of a specific account. Create zones through /api/v1/dns/zones/.
 
         GET /api/v1/accounts/manage/{user_id}/zones/
             List all zones associated with an account.
@@ -291,7 +311,7 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
                     {
                         "id": 1,
                         "name": "example.com.",
-                        "account": 1,
+                        "account": "<account uuid>",
                         "dnssec": false,
                         "nameservers": ["ns1.example.com.", "ns2.example.com."],
                         "server_id": "localhost",
@@ -301,40 +321,9 @@ class AccountViewSet(MethodPermissionMixin, viewsets.ReadOnlyModelViewSet):
                 ]
 
             Permissions:
-                - Requires CanViewZone (zone account membership)
-
-        POST /api/v1/accounts/manage/{user_id}/zones/
-            Create a new zone for the account (not implemented in current code).
-
-            Permissions:
-                - Requires CanManageZone (zone account admin/owner role)
-
-        DELETE /api/v1/accounts/manage/{user_id}/zones/
-            Delete zones for the account (not implemented in current code).
-
-            Permissions:
-                - Requires CanManageZone (zone account admin/owner role)
+                - Requires zone.view on the account
         """
-        account = Account.objects.filter(id=user_id).first()
-
-        service = PowerDNSService()
-        powerdns_zones = service.get_zones("localhost")
-
-        # Convert PowerDNS record format to Record model instances (not saved)
-        zone_instances = []
-        for zone in powerdns_zones:
-            zone_a = Zone(
-                name=zone.get('name', ''),
-                kind=zone.get('kind', Zone.ZONE_KIND_NATIVE),
-                nameservers=zone.get('nameservers', []),
-                server_id=zone.get('server_id', 'localhost'),
-                powerdns_id=zone.get('id'),
-                account=zone.get('account', ''),
-                dnssec=zone.get('dnssec', '')
-            )
-            zone_instances.append(zone_a)
-
-        account_zones = [zone for zone in zone_instances if zone.account == str(account.id)]
-
-        serializer = ZoneSerializer(account_zones, many=True)
-        return Response(serializer.data)
+        account = _account_or_404(user_id)
+        enforce(request, 'zone.view', account)
+        zones = filter_allowed(request, 'zone.view', get_zones().filter(account=account))
+        return Response(ZoneSerializer(zones, many=True).data)

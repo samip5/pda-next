@@ -66,7 +66,7 @@ class PowerDNSService:
             server_id: Server ID (default: 'localhost')
             
         Returns:
-            Zone dictionary from PowerDNS API or None if not found
+            Zone dictionary from PowerDNS API, or None if it does not exist; raises PowerDNSError on other failures
         """
         try:
             return self.client.get_zone(zone_name, server_id)
@@ -75,9 +75,9 @@ class PowerDNSService:
             return None
         except PowerDNSError as e:
             logger.error(f"Failed to fetch zone {zone_name} from PowerDNS: {e}")
-            return None
+            raise
     
-    def get_records(self, zone_name: str, server_id: str = 'localhost') -> List[Dict[str, Any]]| Exception:
+    def get_records(self, zone_name: str, server_id: str = 'localhost') -> List[Dict[str, Any]]:
         """
         Fetch all records for a zone from PowerDNS.
         
@@ -92,7 +92,7 @@ class PowerDNSService:
             return self.client.get_records(zone_name, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to fetch records for zone {zone_name} from PowerDNS: {e}")
-            return Exception("Unable to fetch records")
+            raise
     
     def create_zone(
         self,
@@ -102,7 +102,7 @@ class PowerDNSService:
         server_id: str = 'localhost',
         account: str = None,
         **kwargs
-    ) -> Optional[Dict[str, Any]]|Exception:
+    ) -> Optional[Dict[str, Any]]:
         """
         Create a new zone in PowerDNS.
         
@@ -115,13 +115,13 @@ class PowerDNSService:
             **kwargs: Additional zone parameters
             
         Returns:
-            Created zone dictionary from PowerDNS API or None on error
+            Created zone dictionary from PowerDNS API; raises PowerDNSError on failure
         """
         try:
             return self.client.create_zone(zone_name, nameservers, kind, server_id, account, **kwargs)
         except PowerDNSError as e:
             logger.error(f"Failed to create zone {zone_name} in PowerDNS: {e}")
-            return Exception(PowerDNSError)
+            raise
     
     def update_zone(
         self,
@@ -138,13 +138,13 @@ class PowerDNSService:
             **kwargs: Zone parameters to update
             
         Returns:
-            Updated zone dictionary from PowerDNS API or None on error
+            Updated zone dictionary from PowerDNS API; raises PowerDNSError on failure
         """
         try:
             return self.client.update_zone(zone_name, server_id, **kwargs)
         except PowerDNSError as e:
             logger.error(f"Failed to update zone {zone_name} in PowerDNS: {e}")
-            return None
+            raise
     
     def delete_zone(self, zone_name: str, server_id: str = 'localhost') -> bool:
         """
@@ -155,7 +155,7 @@ class PowerDNSService:
             server_id: Server ID (default: 'localhost')
             
         Returns:
-            True if successful, False otherwise
+            True; raises PowerDNSError on failure
         """
         try:
             self.client.delete_zone(zone_name, server_id)
@@ -166,7 +166,7 @@ class PowerDNSService:
             return True
         except PowerDNSError as e:
             logger.error(f"Failed to delete zone {zone_name} from PowerDNS: {e}")
-            return False
+            raise
     
     def create_record(
         self,
@@ -176,7 +176,7 @@ class PowerDNSService:
         content: str,
         ttl: int = 3600,
         server_id: str = 'localhost'
-    ) -> Optional[Dict[str, Any]]|Exception:
+    ) -> Optional[Dict[str, Any]]:
         """
         Create a new DNS record in PowerDNS.
         
@@ -189,13 +189,13 @@ class PowerDNSService:
             server_id: Server ID (default: 'localhost')
             
         Returns:
-            Updated zone dictionary from PowerDNS API or Exception on error
+            Updated zone dictionary from PowerDNS API; raises PowerDNSError on failure
         """
         try:
             return self.client.create_record(zone_name, name, record_type, content, ttl, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to create record {name} {record_type} in zone {zone_name}: {e}")
-            return Exception(PowerDNSError)
+            raise
     
     def update_record(
         self,
@@ -220,7 +220,7 @@ class PowerDNSService:
             server_id: Server ID (default: 'localhost')
             
         Returns:
-            Updated zone dictionary from PowerDNS API or None on error
+            Updated zone dictionary from PowerDNS API; raises PowerDNSError on failure
         """
         try:
             return self.client.update_record(
@@ -228,7 +228,7 @@ class PowerDNSService:
             )
         except PowerDNSError as e:
             logger.error(f"Failed to update record {name} {record_type} in zone {zone_name}: {e}")
-            return None
+            raise
     
     def delete_record(
         self,
@@ -249,71 +249,71 @@ class PowerDNSService:
             server_id: Server ID (default: 'localhost')
             
         Returns:
-            Updated zone dictionary from PowerDNS API or None on error
+            Updated zone dictionary from PowerDNS API; raises PowerDNSError on failure
         """
         try:
             return self.client.delete_record(zone_name, name, record_type, content, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to delete record {name} {record_type} from zone {zone_name}: {e}")
-            return None
+            raise
 
     def get_dnssec_keys(
         self,
         zone_name: str,
         server_id: str = 'localhost'
-    ) -> Optional[Dict[str, Any]]|Exception:
+    ) -> Optional[Dict[str, Any]]:
         try:
             return self.client.get_dnssec_keys(zone_name)
         except PowerDNSError as e:
             logger.error(f"Failed to get dnsec keys for zone {zone_name}: {e}")
-            return Exception(PowerDNSError("Unable to get dnsec keys"))
+            raise
 
     def get_dnssec_key(
         self,
         zone_name: str,
         key_id: str,
         server_id: str = 'localhost'
-    ) -> Optional[Dict[str, Any]]|Exception:
+    ) -> Optional[Dict[str, Any]]:
         try:
             return self.client.get_dnssec_key(zone_name, key_id, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to get dnsec key for zone {zone_name}: {e}")
-            return Exception(PowerDNSError("Unable to get dnsec key"))
+            raise
 
     def create_dnssec_key(
             self,
             zone_name: str,
             keytype: str = 'ksk',
             server_id: str = 'localhost'
-    ) -> Optional[Dict[str, Any]] | Exception:
+    ) -> Optional[Dict[str, Any]]:
         try:
             return self.client.create_dnssec_key(zone_name, keytype, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to create dnssec keys ({keytype}) for zone {zone_name}: {e}")
-            return Exception(PowerDNSError("Unable to create dnssec keys"))
+            raise
 
     def delete_dnssec_key(
             self,
             zone_name: str,
             key_id: str,
             server_id: str = 'localhost'
-    ) -> Optional[Dict[str, Any]] | Exception:
+    ) -> Optional[Dict[str, Any]]:
         try:
             return self.client.delete_dnssec_key(zone_name, key_id, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to get dnsec key for zone {zone_name}: {e}")
-            return Exception(PowerDNSError("Unable to get dnsec key"))
+            raise
 
     def disable_dnssec(
         self,
         zone_name: str,
         server_id: str = 'localhost'
-    ) -> Optional[Dict[str, Any]]|Exception:
+    ) -> Optional[Dict[str, Any]]:
         try:
             return self.client.disable_DNSSEC(zone_name, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to disable dnssec for zone {zone_name}: {e}")
-            return Exception(PowerDNSError("Unable to disable DNSSEC"))
+            raise
 
 
     def get_zone_metadata(self, zone_name: str, metadata_kind: str, server_id: str = 'localhost'):
@@ -321,21 +321,21 @@ class PowerDNSService:
             return self.client.get_zone_metadata(zone_name, metadata_kind, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to get zone metadata for zone {zone_name}: {e}")
-            return Exception(PowerDNSError("Unable to get zone metadata"))
+            raise
 
     def set_zone_metadata(self, zone_name: str, metadata: List[Any], metadata_kind: str = None, server_id: str = 'localhost'):
         try:
             return self.client.set_zone_metadata(zone_name, metadata, metadata_kind, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to set zone metadata for zone {zone_name}: {e}")
-            return Exception(PowerDNSError("Unable to set zone metadata"))
+            raise
 
     def delete_zone_metadata(self, zone_name: str, metadata_kind: str = None, server_id: str = 'localhost'):
         try:
             return self.client.delete_zone_metadata(zone_name, metadata_kind, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to Delete zone metadata for zone {zone_name}: {e}")
-            return Exception(PowerDNSError("Unable to set zone metadata"))
+            raise
 
 
     def get_tsig_keys(self, server_id: str = 'localhost'):
@@ -343,14 +343,14 @@ class PowerDNSService:
             return self.client.get_tsig_keys(server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to get tsig keys for server {server_id}: {e}")
-            return Exception(PowerDNSError("Unable to get tsig keys"))
+            raise
 
     def get_tsig_key(self, key_id: str, server_id: str = 'localhost'):
         try:
             return self.client.get_tsig_key(key_id, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to get tsig key for server {server_id}: {e}")
-            return Exception(PowerDNSError("Unable to get tsig key"))
+            raise
 
     def create_tsig_key(
             self,
@@ -363,7 +363,7 @@ class PowerDNSService:
             return self.client.create_tsig_key(name, key, algorithm, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to create tsig key for server {server_id}: {e}")
-            return Exception(PowerDNSError("Unable to create tsig key"))
+            raise
 
     def edit_tsig_key(
             self,
@@ -377,7 +377,7 @@ class PowerDNSService:
             return self.client.edit_tsig_key(key_id, name, algorithm, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to edit tsig key for server {server_id}: {e}")
-            return Exception(PowerDNSError("Unable to edit tsig key"))
+            raise
 
     def delete_tsig_key(
             self,
@@ -388,4 +388,4 @@ class PowerDNSService:
             return self.client.delete_tsig_key(key_id, server_id)
         except PowerDNSError as e:
             logger.error(f"Failed to delete tsig key for server {server_id}: {e}")
-            return Exception(PowerDNSError("Unable to delete tsig key"))
+            raise

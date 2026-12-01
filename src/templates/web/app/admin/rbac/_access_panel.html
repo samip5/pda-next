@@ -1,0 +1,112 @@
+{% load i18n %}
+{% comment %}
+Roles and policies of one holder. Include with: panel (from apps.rbac.views.access_context), title.
+{% endcomment %}
+<div class="bg-neutral-800 border-1 border-neutral-700 m-2 p-4 rounded-lg shadow flex flex-col gap-4">
+    <h3 class="text-xl font-semibold">{{ title }}</h3>
+
+    {% if panel.kind != 'role' %}
+    <div>
+        <h4 class="font-semibold mb-2">{% translate "Roles" %}</h4>
+        {% if panel.assignments %}
+        <table class="pda-table w-full">
+            <thead><tr><th>{% translate "Role" %}</th><th>{% translate "Scope" %}</th><th></th></tr></thead>
+            <tbody>
+            {% for assignment in panel.assignments %}
+                <tr>
+                    <td>{% if perms.role.view %}<a class="text-white underline" href="{% url 'rbac:role' assignment.role.pk %}">{{ assignment.role }}</a>{% else %}{{ assignment.role }}{% endif %}</td>
+                    <td>{{ assignment.scope_label }}</td>
+                    <td>
+                        {% if panel.can_manage %}
+                        <form method="post" action="{% url 'rbac:access' panel.kind panel.holder.pk %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <input type="hidden" name="action" value="remove_role">
+                            <input type="hidden" name="assignment" value="{{ assignment.pk }}">
+                            <button type="submit" class="btn btn-danger py-1 px-2" title="{% translate 'Remove' %}"><i class="fa fa-trash-o"></i></button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="text-neutral-400">{% translate "No roles assigned." %}</p>
+        {% endif %}
+        {% if panel.can_manage %}
+        <form method="post" action="{% url 'rbac:access' panel.kind panel.holder.pk %}" class="pda-form flex flex-col md:flex-row gap-2 mt-2 md:items-end">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <input type="hidden" name="action" value="add_role">
+            <div class="pda-input-group">
+                <label>{% translate "Role" %}</label>
+                <select name="role" class="pda-input" required>
+                    {% for role in panel.roles %}<option value="{{ role.pk }}">{{ role.name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="pda-input-group">
+                <label>{% translate "Scope" %}</label>
+                {% include "web/app/admin/rbac/_scope_select.html" with scope_choices=panel.scope_choices %}
+            </div>
+            <button type="submit" class="btn btn-primary">{% translate "Assign role" %}</button>
+        </form>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    <div>
+        <h4 class="font-semibold mb-2">{% translate "Policies" %}</h4>
+        {% if panel.policies %}
+        <table class="pda-table w-full">
+            <thead><tr><th>{% translate "Effect" %}</th><th>{% translate "Capability" %}</th><th>{% translate "Scope" %}</th><th></th></tr></thead>
+            <tbody>
+            {% for policy in panel.policies %}
+                <tr>
+                    <td>{% if policy.effect == 'deny' %}<span class="text-danger font-semibold">{% translate "Deny" %}</span>{% else %}{% translate "Allow" %}{% endif %}</td>
+                    <td><code>{{ policy.permission }}</code></td>
+                    <td>{{ policy.scope_label }}</td>
+                    <td>
+                        {% if panel.can_manage %}
+                        <form method="post" action="{% url 'rbac:access' panel.kind panel.holder.pk %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <input type="hidden" name="action" value="remove_policy">
+                            <input type="hidden" name="policy" value="{{ policy.pk }}">
+                            <button type="submit" class="btn btn-danger py-1 px-2" title="{% translate 'Remove' %}"><i class="fa fa-trash-o"></i></button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="text-neutral-400">{% translate "No policies." %}</p>
+        {% endif %}
+        {% if panel.can_manage %}
+        <form method="post" action="{% url 'rbac:access' panel.kind panel.holder.pk %}" class="pda-form flex flex-col md:flex-row gap-2 mt-2 md:items-end">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <input type="hidden" name="action" value="add_policy">
+            <div class="pda-input-group">
+                <label>{% translate "Effect" %}</label>
+                <select name="effect" class="pda-input">
+                    {% for value, label in panel.effects %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="pda-input-group">
+                <label>{% translate "Capability" %}</label>
+                <select name="permission" class="pda-input" required>
+                    {% for value, label in panel.permission_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="pda-input-group">
+                <label>{% translate "Scope" %}</label>
+                {% include "web/app/admin/rbac/_scope_select.html" with scope_choices=panel.scope_choices %}
+            </div>
+            <button type="submit" class="btn btn-primary">{% translate "Add policy" %}</button>
+        </form>
+        {% endif %}
+    </div>
+</div>

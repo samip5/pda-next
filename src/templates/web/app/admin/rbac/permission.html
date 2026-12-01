@@ -1,0 +1,77 @@
+{% extends "web/app/app_base.html" %}
+{% load i18n %}
+{% block app %}
+<section class="bg-neutral-800 border-1 border-neutral-700 m-2 p-4 rounded-lg shadow flex flex-col gap-4">
+    <a class="btn btn-secondary self-start" href="{% url 'rbac:permissions' %}"><i class="fa fa-arrow-left"></i> {% translate "Back" %}</a>
+    <div>
+        <h1 class="text-2xl font-semibold"><code>{{ perm.key }}</code></h1>
+        <p>{{ perm.label }}</p>
+        {% if perm.description %}<p class="text-neutral-400">{{ perm.description }}</p>{% endif %}
+        <p class="text-neutral-400">{% translate "Can be limited to" %}: {{ scopes|join:", "|default:_("nothing; it is always global") }}</p>
+    </div>
+
+    <div>
+        <h2 class="text-xl font-semibold mb-2">{% translate "Roles that include it" %}</h2>
+        {% if role_policies %}
+        <table class="pda-table w-full">
+            <thead><tr><th>{% translate "Role" %}</th><th>{% translate "Effect" %}</th><th>{% translate "Policy" %}</th><th>{% translate "Scope" %}</th></tr></thead>
+            <tbody>
+            {% for policy in role_policies %}
+                <tr>
+                    <td><a class="text-white underline" href="{% url 'rbac:role' policy.role.pk %}">{{ policy.role }}</a></td>
+                    <td>{% if policy.effect == 'deny' %}<span class="text-danger">{% translate "Deny" %}</span>{% else %}{% translate "Allow" %}{% endif %}</td>
+                    <td><code>{{ policy.permission }}</code></td>
+                    <td>{{ policy.scope_label }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% if implicit_roles %}
+        <p class="text-neutral-400 mt-2">
+            {% blocktranslate with roles=implicit_roles|join:", " %}Held automatically: {{ roles }}. "User" goes to every signed-in user; "Account Owner" and "Account Member" go to an account's owner and members within that account.{% endblocktranslate %}
+        </p>
+        {% endif %}
+        {% else %}
+        <p class="text-neutral-400">{% translate "No role includes it." %}</p>
+        {% endif %}
+    </div>
+
+    <div>
+        <h2 class="text-xl font-semibold mb-2">{% translate "Who holds those roles" %}</h2>
+        {% if assignments %}
+        <table class="pda-table w-full">
+            <thead><tr><th>{% translate "Role" %}</th><th>{% translate "Holder" %}</th><th>{% translate "Scope" %}</th></tr></thead>
+            <tbody>
+            {% for assignment in assignments %}
+                <tr><td>{{ assignment.role }}</td><td>{{ assignment.holder_label }}</td><td>{{ assignment.scope_label }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="text-neutral-400">{% translate "Nobody has those roles assigned explicitly." %}</p>
+        {% endif %}
+    </div>
+
+    <div>
+        <h2 class="text-xl font-semibold mb-2">{% translate "Direct policies" %}</h2>
+        {% if direct_policies %}
+        <table class="pda-table w-full">
+            <thead><tr><th>{% translate "Holder" %}</th><th>{% translate "Effect" %}</th><th>{% translate "Policy" %}</th><th>{% translate "Scope" %}</th></tr></thead>
+            <tbody>
+            {% for policy in direct_policies %}
+                <tr>
+                    <td>{{ policy.holder_label }}</td>
+                    <td>{% if policy.effect == 'deny' %}<span class="text-danger">{% translate "Deny" %}</span>{% else %}{% translate "Allow" %}{% endif %}</td>
+                    <td><code>{{ policy.permission }}</code></td>
+                    <td>{{ policy.scope_label }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="text-neutral-400">{% translate "No user, group or API key holds it directly." %}</p>
+        {% endif %}
+    </div>
+    <p class="text-neutral-400">{% translate "Superusers hold every capability regardless of the above." %}</p>
+</section>
+{% endblock %}

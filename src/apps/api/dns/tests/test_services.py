@@ -4,8 +4,8 @@ Tests for PowerDNS Service Layer
 from unittest.mock import Mock, patch, MagicMock
 from django.test import TestCase
 
-from apps.pdadns.client import PowerDNSClient, PowerDNSNotFoundError
-from apps.pdadns.services import PowerDNSService
+from apps.api.dns.client import PowerDNSClient, PowerDNSNotFoundError
+from apps.api.dns.services import PowerDNSService
 
 
 class PowerDNSServiceTestCase(TestCase):

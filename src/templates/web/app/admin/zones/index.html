@@ -5,7 +5,7 @@
 {% block app %}
 <section class="bg-neutral-800 border-1 border-neutral-700 m-2 p-2 rounded-lg shadow">
     <h1 class="text-2xl font-semibold mb-5">Zones</h1>
-    {% if perms.pdaAdmin.zones_create %}
+    {% if perms.zone.create %}
         {% modal id="create-zone" title="Create Zone" size="md" %}
             {% modaltrigger %}
                 <button @click="open = true" class="btn btn-primary mb-4">
@@ -72,12 +72,12 @@
             <td>{{ zone.account }}</td>
             <td></td>
             <td class="buttons">
-                {% if perms.pdaAdmin.zones_edit %}
+                {% if perms.zone.edit %}
                 <a href="/admin/zones/{{ zone.name }}" class="btn btn-warning py-1 px-2">
                     <span class="pg-icon"><i class="fa fa-pencil-square"></i></span>
                 </a>
                 {% endif %}
-                {% if perms.pdaAdmin.zones_delete %}
+                {% if perms.zone.delete %}
                     {% modal id="delete-zone" title="Delete Zone" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">
@@ -122,12 +122,12 @@
           <p class="mt-2">Account: <br> {{ zone.account }}</p>
 
           <div class="flex flex-row gab-2 items-center justify-end mt-2 gap-2">
-                {% if perms.pdaAdmin.zones_edit %}
+                {% if perms.zone.edit %}
                 <a href="/admin/zones/{{ zone.name }}" class="btn btn-warning py-1 px-2">
                     <span class="pg-icon"><i class="fa fa-pencil-square"></i></span>
                 </a>
                 {% endif %}
-                {% if perms.pdaAdmin.zones_delete %}
+                {% if perms.zone.delete %}
                     {% modal id="delete-zone" title="Delete Zone" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">

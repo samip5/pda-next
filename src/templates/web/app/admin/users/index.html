@@ -33,11 +33,13 @@
                     {{ user_form.last_name }}
                     {{ user_form.last_name.errors }}
                 </div>
+{% if user_form.is_superuser %}
                 <div class="pda-input-group">
                     {{ user_form.is_superuser.label_tag }}
                     {{ user_form.is_superuser }}
                     {{ user_form.is_superuser.errors }}
                 </div>
+                {% endif %}
                 <div class="pda-input-group">
                     {{ user_form.is_active.label_tag }}
                     {{ user_form.is_active }}
@@ -69,7 +71,7 @@
             <td>{{ user.first_name }} {{ user.last_name }}</td>
             <td>{{ user.is_superuser }}</td>
             <td class="flex flex-row items-center gap-2">
-                {% if perms.pdaAdmin.users_delete %}
+                {% if perms.user.delete %}
                     {% modal id="delete-user" title="Delete User" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">
@@ -103,7 +105,7 @@
             <a class="text-white" href="/admin/users/{{ user.id }}">Username: {{ user.username }}</a>
             <p class="mt-2">Email: {{ user.email }}</p>
             <div class="flex flex-row-reverse items-center gap-2 mt-4">
-                {% if perms.pdaAdmin.users_delete %}
+                {% if perms.user.delete %}
                     {% modal id="delete-user" title="Delete User" size="md" %}
                         {% modaltrigger %}
                             <button @click="open = true" class="btn btn-danger">

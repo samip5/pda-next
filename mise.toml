@@ -1,0 +1,3 @@
+[tools]
+# Forgejo CLI for the origin forge (git.skysolutions.fi); AGENTS.md "Forge".
+"github:perfectra1n/fjo" = "v0.3.1"

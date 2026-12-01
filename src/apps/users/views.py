@@ -13,6 +13,7 @@ from django.utils.translation import gettext_lazy as _
 from django.views.decorators.http import require_POST
 
 from apps.api.models import UserAPIKey
+from apps.rbac.decorators import rbac_required
 
 from .forms import CustomUserChangeForm, UploadAvatarForm
 from .helpers import require_email_confirmation, user_has_confirmed_email_address
@@ -105,7 +106,7 @@ def new_profile(request):
 @login_required
 @require_POST
 def upload_profile_image(request):
-    user = request.usera
+    user = request.user
     form = UploadAvatarForm(request.POST, request.FILES)
     if form.is_valid():
         user.avatar = request.FILES["avatar"]
@@ -113,7 +114,8 @@ def upload_profile_image(request):
     return HttpResponse(_("Success!"))
 
 
-@login_required
+@rbac_required('apikey.manage_own')
+@require_POST
 def create_api_key(request):
     api_key, key = UserAPIKey.objects.create_key(name=f"{request.POST.get('name')}", user=request.user)
     messages.success(
@@ -125,7 +127,7 @@ def create_api_key(request):
     return HttpResponseRedirect(reverse("users:user_profile"))
 
 
-@login_required
+@rbac_required('apikey.manage_own')
 @require_POST
 def revoke_api_key(request):
     key_id = request.POST.get("key_id")

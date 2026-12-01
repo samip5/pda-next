@@ -60,8 +60,6 @@ class Account(models.Model):
     )
     members = models.ManyToManyField(
         User,
-        default=None,
-        null=True,
         blank=True,
         help_text='Account Members'
     )

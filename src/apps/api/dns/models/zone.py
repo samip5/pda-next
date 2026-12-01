@@ -68,6 +68,7 @@ class Zone(models.Model):
     # Nameservers
     nameservers = models.JSONField(
         default=list,
+        blank=True,
         help_text='List of nameserver hostnames'
     )
     
