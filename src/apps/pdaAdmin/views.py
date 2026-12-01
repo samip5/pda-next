@@ -24,15 +24,16 @@ from apps.api.dns.services import PowerDNSService
 from django.contrib import messages
 
 from apps.api.templates.models import ZoneTemplate, RecordTemplate, zone_template
-from apps.globalSettings.utils import get_setting, set_setting
+from apps.api.dns.runtime_settings import enabled_record_types
+from apps.globalSettings.forms import SettingsSectionForm
+from apps.globalSettings.registry import registry as settings_registry
 from apps.pdaAdmin.forms import ZoneForm, AccountForm, ZoneTemplateForm, RecordTemplateForm, CreateZoneForm, UserForm, \
     UserGroupsForm, GroupForm, SocialAppForm
 from apps.rbac import delegation, engine
 from apps.rbac.decorators import rbac_required, require
 from apps.rbac.views import access_context
 from apps.users.models import CustomUser
-from config import load_db_settings_to_config, logger
-from config.settings import app_settings
+from config import logger
 
 @rbac_required('admin.dashboard')
 def dashboard(request):
@@ -65,32 +66,35 @@ def dashboard(request):
     )
 @rbac_required('settings.view')
 def settings(request):
-    ldap_settings = {
-        "auth_ldap_start_tls": f"{get_setting('auth_ldap_start_tls')}",
-        "auth_ldap_server_uri": f"{get_setting('auth_ldap_server_uri')}",
-        "auth_ldap_bind_dn": f"{get_setting('auth_ldap_bind_dn')}",
-        "auth_ldap_bind_password": f"{get_setting('auth_ldap_bind_password')}",
-        "auth_ldap_create_users": f"{get_setting('auth_ldap_create_users')}",
-        "auth_ldap_user_search_base": f"{get_setting('auth_ldap_user_search_base')}",
-        "auth_ldap_user_search_filter": f"{get_setting('auth_ldap_user_search_filter')}"
-    }
-    record_types = Record.RECORD_TYPE_CHOICES
-    setting_record_types = get_setting('record_types')
     social_app_form = SocialAppForm()
     tsig_key = None
+    section_forms = [
+        SettingsSectionForm(section, members, request.user, prefix=section.key)
+        for section, members in settings_registry.grouped()
+    ]
     if request.method == "POST":
-        form_type = request.POST.get('form_type')
-        require(request, SETTINGS_FORMS.get(form_type, 'settings.edit'))
-        if form_type == "ldap":
-            for key in ldap_settings:
-                set_setting(key, request.POST.get(key))
-                ldap_settings[key] = request.POST.get(key)
-            load_db_settings_to_config(app_settings)
-        if form_type == "record_types":
-            for record_type, i in record_types:
-                is_active = record_type in request.POST
-                setting_record_types[record_type] = is_active
-            set_setting('record_types', setting_record_types, 'json')
+        form_type = request.POST.get('form_type', '')
+        if form_type.startswith('section:'):
+            index = next((i for i, f in enumerate(section_forms) if f.section.key == form_type[8:]), None)
+            if index is None:
+                raise Http404
+            form = SettingsSectionForm(section_forms[index].section,
+                                       [state.setting for state in section_forms[index].states.values()],
+                                       request.user, request.POST, prefix=section_forms[index].section.key)
+            if not form.editable:
+                raise PermissionDenied('Nothing in this section can be changed by you.')
+            if form.is_valid():
+                changes = form.save()
+                if changes:
+                    addActivityLog(ActionType.APP_SETTING_CHANGE, f"Settings: {form.section.label}",
+                                   "\n".join(changes), request.user)
+                if not form.errors:
+                    messages.add_message(request, messages.SUCCESS, _("Settings saved.") if changes
+                                         else _("Nothing changed."))
+                    return redirect(f"{request.path}?tab={form.section.key}")
+            section_forms[index] = form
+        else:
+            require(request, SETTINGS_FORMS.get(form_type, 'settings.edit'))
         if form_type == "social":
             try:
                 social_app_form = SocialAppForm(request.POST)
@@ -131,21 +135,18 @@ def settings(request):
 
 
     social_apps = SocialApp.objects.all()
-    view_settings = []
-    view_settings.append({"name": "disable_landing_page", "value": f"{get_setting('disable_landing_page')}"})
-    view_settings.append({"name": "db_path", "value": f"{get_setting('db_path')}"})
 
     tsig_keys = get_tsig_keys()
+    if tsig_keys is False:
+        messages.add_message(request, messages.WARNING, _("PowerDNS could not be reached; TSIG keys are not shown."))
+        tsig_keys = []
     return render(
         request,
         "web/app/admin/settings.html",
         {
             "active_tab": "pda_settings",
             "page_title": _("Settings"),
-            "settings": view_settings,
-            "ldap_settings": ldap_settings,
-            "record_types": record_types,
-            "setting_record_types": setting_record_types,
+            "section_forms": section_forms,
             "social_app_form": social_app_form,
             "social_apps": social_apps,
             "tsig_keys": tsig_keys,
@@ -327,7 +328,7 @@ def delete_zone_view(request, id):
 @rbac_required('zone.view', obj=lambda request, id: get_zone(id))
 def zone(request, id):
     zone_name = id
-    setting_record_types = get_setting('record_types')
+    setting_record_types = enabled_record_types(zone_name)
 
     if not zone_name.endswith('.'):
         zone_name = f"{zone_name}."
@@ -503,7 +504,7 @@ def zone(request, id):
     tsig_allow_axfr_initial = metadata_by_kind.get("TSIG-ALLOW-AXFR", [])
     soa_edit_api_initial = next(iter(metadata_by_kind.get("SOA-EDIT-API", [])), "")
 
-    tsig_keys = get_tsig_keys()
+    tsig_keys = get_tsig_keys() or []
 
     return render(
         request,
@@ -574,7 +575,7 @@ def templates(request):
 
 @rbac_required('template.view', obj=lambda request, id: _template(id))
 def edit_template(request, id):
-    setting_record_types = get_setting('record_types')
+    setting_record_types = enabled_record_types('')
     template = _template(id)
     template_records = RecordTemplate.objects.filter(zone_template=template)
     if request.method == "POST":
@@ -836,9 +837,7 @@ def group(request, id):
 
 
 SETTINGS_FORMS = {
-    'ldap': 'settings.auth',
     'social': 'settings.auth',
-    'record_types': 'settings.edit',
     'create_tsig': 'settings.tsig',
     'delete_tsig': 'settings.tsig',
     'get_tsig': 'settings.tsig',

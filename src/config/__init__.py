@@ -126,91 +126,19 @@ class AppSettings(BaseSettings):
     powerdns_api_url: str = ''
     powerdns_api_key: str = ''
     powerdns_api_timeout: int = 30
-    disable_landing_page: bool = False
-    auth_ldap_start_tls: bool = False
-    auth_ldap_server_uri: str = ''
-    auth_ldap_bind_dn: str = ''
-    auth_ldap_bind_password: str = ''
-    auth_ldap_create_users: bool = True
-    auth_ldap_user_search_base: str = ''
-    auth_ldap_user_search_filter: str = ''
-    ldap_enable: bool = False
-    record_types: dict[str, bool] = {
-        'A': True,
-        'AAAA': True,
-        'AFSDB': False,
-        'ALIAS': True,
-        'CAA': True,
-        'CERT': False,
-        'CDNSKEY': False,
-        'CDS': False,
-        'CNAME': True,
-        'DNSKEY': False,
-        'DNAME': False,
-        'DS': False,
-        'HINFO': False,
-        'KEY': False,
-        'LOC': True,
-        'LUA': False,
-        'MX': True,
-        'NAPTR': False,
-        'NS': True,
-        'NSEC': False,
-        'NSEC3': False,
-        'NSEC3PARAM': False,
-        'OPENPGPKEY': False,
-        'PTR': True,
-        'RP': False,
-        'RRSIG': False,
-        'SOA': False,
-        'SPF': True,
-        'SSHFP': False,
-        'SRV': True,
-        'TKEY': False,
-        'TSIG': False,
-        'TLSA': False,
-        'SMIMEA': False,
-        'TXT': True,
-        'URI': False
-    }
-    reverse_record_types: dict[str, bool] = {
-        'A': False,
-        'AAAA': False,
-        'AFSDB': False,
-        'ALIAS': False,
-        'CAA': False,
-        'CERT': False,
-        'CDNSKEY': False,
-        'CDS': False,
-        'CNAME': False,
-        'DNSKEY': False,
-        'DNAME': False,
-        'DS': False,
-        'HINFO': False,
-        'KEY': False,
-        'LOC': True,
-        'LUA': False,
-        'MX': False,
-        'NAPTR': False,
-        'NS': True,
-        'NSEC': False,
-        'NSEC3': False,
-        'NSEC3PARAM': False,
-        'OPENPGPKEY': False,
-        'PTR': True,
-        'RP': False,
-        'RRSIG': False,
-        'SOA': False,
-        'SPF': False,
-        'SSHFP': False,
-        'SRV': False,
-        'TKEY': False,
-        'TSIG': False,
-        'TLSA': False,
-        'SMIMEA': False,
-        'TXT': True,
-        'URI': False
-    }
+    # Pins for runtime settings (apps.globalSettings.registry): None leaves the setting to the
+    # admin UI; a value set here makes it read-only there.
+    disable_landing_page: bool | None = None
+    ldap_enable: bool | None = None
+    auth_ldap_start_tls: bool | None = None
+    auth_ldap_server_uri: str | None = None
+    auth_ldap_bind_dn: str | None = None
+    auth_ldap_bind_password: str | None = None
+    auth_ldap_create_users: bool | None = None
+    auth_ldap_user_search_base: str | None = None
+    auth_ldap_user_search_filter: str | None = None
+    record_types: dict[str, bool] | None = None
+    reverse_record_types: dict[str, bool] | None = None
 
 
     """ The following settings are automatically loaded at application startup. """
@@ -321,49 +249,3 @@ if env_conf_path is None:
 
 # Load various Django settings from an environment file and the local environment
 app_settings: AppSettings = load_settings(env_conf_path)
-
-
-def load_db_settings_to_config(app_settings: AppSettings) -> AppSettings:
-    """
-    Load settings from database and merge them into the AppSettings object.
-    This is called during Django startup via AppConfig.ready()
-    """
-    try:
-        # Import here to avoid circular imports
-        from django.db import connection
-        from django.core.cache import cache
-
-        # Check if database tables exist (avoid issues during migrations)
-        table_names = connection.introspection.table_names()
-        logger.debug(f"Database tables: {table_names}")
-
-        # Adjust table name based on your app name
-        if 'global_settings' in table_names:
-            from apps.globalSettings.models import GlobalSetting
-
-            logger.info("Loading settings from database...")
-
-            # Load all settings from DB
-            db_settings = {}
-            for setting in GlobalSetting.objects.all():
-                db_settings[setting.key] = setting.get_value()
-                # Cache individual settings
-                cache.set(f'global_setting_{setting.key}', setting.get_value(), None)
-
-            # Cache all settings
-            cache.set('all_global_settings', db_settings, None)
-
-            # Update app_settings with database values (DB overrides env vars)
-            for key, value in db_settings.items():
-                # Convert db setting keys to match AppSettings field names
-                # e.g., 'site_title' in DB maps to app_settings.site_title
-                if hasattr(app_settings, key):
-                    setattr(app_settings, key, value)
-                    logger.debug(f"Loaded setting from DB: {key} = {value}")
-
-            logger.info(f"✓ Loaded {len(db_settings)} settings from database")
-
-    except Exception as e:
-        logger.warning(f"Could not load settings from database: {e}")
-
-    return app_settings
