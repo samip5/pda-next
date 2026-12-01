@@ -1,0 +1,79 @@
+name: container
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "src/**"
+      - "requirements.txt"
+      - "deployment/docker/Dockerfile"
+      - ".dockerignore"
+      - ".forgejo/workflows/container.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "requirements.txt"
+      - "deployment/docker/Dockerfile"
+      - ".dockerignore"
+      - ".forgejo/workflows/container.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: docker
+    container:
+      image: ghcr.io/osscontainertools/kaniko:v1.28.6-debug
+    defaults:
+      run:
+        shell: sh
+    env:
+      IMAGE: git.skysolutions.fi/${{ github.repository }}
+    steps:
+      - name: Fetch the source
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /workspace
+          wget -q --header "Authorization: token $TOKEN" -O /tmp/src.tar.gz \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz"
+          tar -xzf /tmp/src.tar.gz -C /workspace
+
+      - name: Build, and publish from main or a release tag
+        env:
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          context="$(ls -d /workspace/*/)"
+          short_sha="$(echo "$GITHUB_SHA" | cut -c1-12)"
+          set -- --context "dir://$context" --dockerfile deployment/docker/Dockerfile \
+            --snapshot-mode=redo --use-new-run \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.licenses=MIT"
+
+          case "$GITHUB_REF" in
+            refs/heads/main) tags="latest sha-$short_sha" ;;
+            refs/tags/v*) tags="${GITHUB_REF#refs/tags/} sha-$short_sha" ;;
+            *) tags="" ;;
+          esac
+          if [ -z "$tags" ]; then
+            exec /kaniko/executor "$@" --no-push
+          fi
+
+          if [ -z "$REGISTRY_USER" ] || [ -z "$REGISTRY_TOKEN" ]; then
+            echo "::error::set the secrets REGISTRY_USER and REGISTRY_TOKEN (a token with package write scope) to publish $IMAGE"
+            exit 1
+          fi
+          auth="$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_TOKEN" | base64 | tr -d '\n')"
+          umask 077
+          printf '{"auths":{"%s":{"auth":"%s"}}}\n' "${IMAGE%%/*}" "$auth" > /kaniko/.docker/config.json
+          for tag in $tags; do
+            set -- "$@" --destination "$IMAGE:$tag"
+          done
+          /kaniko/executor "$@"
+          rm -f /kaniko/.docker/config.json
