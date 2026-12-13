@@ -44,6 +44,7 @@ ENV PATH="/opt/venv/bin:$PATH" \
 WORKDIR /src
 # Copy application code
 COPY ./src /src
+COPY ./deployment/docker/entrypoint.sh /usr/local/bin/pda-entrypoint.sh
 
 # Set permissions for the app user so they can write/read the source and static files
 RUN chown -R app:app /src
@@ -55,4 +56,5 @@ USER app
 RUN SECRET_KEY=build-time-placeholder DEBUG=False python manage.py collectstatic --noinput --ignore=src.css
 
 EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/pda-entrypoint.sh"]
 CMD ["uvicorn", "pda.asgi:application", "--host", "0.0.0.0", "--port", "8000", "--workers", "3"]
