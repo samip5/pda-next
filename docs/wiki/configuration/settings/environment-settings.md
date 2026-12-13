@@ -94,9 +94,11 @@ See https://docs.djangoproject.com/en/4.1/ref/settings/#admins for more informat
 
 #### PDA_ALLOWED_HOSTS | type = string
 
-Default: '*'
+Default: '*' in development, empty in production
 
-A list of strings separated by commas that represent the host/domain names that this Django site can serve.
+The host/domain names that this Django site can serve. The production settings parse this variable
+as a JSON list, for example `'["pda.example.fi"]'`, and fall back to an empty list, which answers
+every request with a 400. Set it on any production deployment.
 This is a security measure to prevent an attacker from poisoning caches and password reset emails with links to
 malicious hosts by submitting requests with a fake HTTP Host header, which is possible even under many
 seemingly-safe web server configurations.
@@ -725,6 +727,29 @@ Default: False
 
 Determines whether the application's logging should be sent to syslog. If this is set to `True`, the application's
 logging will be sent to syslog.
+
+#### PDA_POWERDNS_API_KEY | type = string
+
+Default: ''
+
+The API key the PowerDNS authoritative server expects in the `X-API-Key` header. Required: the
+PowerDNS client is built when the application code is imported, so an empty value stops every
+command, `manage.py migrate` and `manage.py check` included.
+
+#### PDA_POWERDNS_API_URL | type = string
+
+Default: ''
+
+The base URL of the PowerDNS authoritative server's API, for example
+`http://powerdns.example.fi:8081/api/v1`. Required, for the same reason as
+`PDA_POWERDNS_API_KEY`: without it the application fails to start with "PowerDNS API URL is
+required".
+
+#### PDA_POWERDNS_API_TIMEOUT | type = int
+
+Default: 30
+
+The timeout in seconds for a request to the PowerDNS API.
 
 #### PDA_REDIS_HOST | type = string | None
 
