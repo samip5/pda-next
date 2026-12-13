@@ -53,7 +53,7 @@ RUN chown -R app:app /src
 USER app
 
 # Run build-time tasks
-RUN SECRET_KEY=build-time-placeholder DEBUG=False python manage.py collectstatic --noinput --ignore=src.css
+RUN SECRET_KEY=build-time-placeholder DEBUG=False python manage.py collectstatic --noinput
 
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/pda-entrypoint.sh"]
