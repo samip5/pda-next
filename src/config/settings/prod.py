@@ -9,11 +9,6 @@ DEBUG = bool(os.getenv('PDA_DEBUG', 'False') in ['True', 'true', '1'])
 raw_env = os.getenv('PDA_ALLOWED_HOSTS')
 ALLOWED_HOSTS = json.loads(raw_env) if raw_env else []
 
-# Ensure secure cookies and redirects
-SESSION_COOKIE_SECURE = bool(os.getenv('SESSION_COOKIE_SECURE', 'True') in ['True', 'true', '1'])
-CSRF_COOKIE_SECURE = bool(os.getenv('CSRF_COOKIE_SECURE', 'True') in ['True', 'true', '1'])
-SECURE_SSL_REDIRECT = bool(os.getenv('SECURE_SSL_REDIRECT', 'True') in ['True', 'true', '1'])
-
 # HSTS defaults (can be overridden via PDA_SECURE_HSTS_SECONDS)
 SECURE_HSTS_SECONDS = int(os.getenv('PDA_SECURE_HSTS_SECONDS', globals().get('SECURE_HSTS_SECONDS', 2592000)))
 
