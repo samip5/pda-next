@@ -109,9 +109,8 @@ Run Django commands from `src/`. The settings module is chosen by `PDA_ENV` (`de
 `config/settings/dev.py` with SQLite in `src/db_dev.sqlite3`); every other value is a `PDA_`
 environment variable (`docs/DEVELOPMENT.md`).
 
-- Dependencies: the root `requirements.txt` is current; `src/requirements.txt` and
-  `src/requirements/` are stale. `python-ldap` compiles against the OpenLDAP client headers
-  (`lber.h`), which the host must provide.
+- Dependencies: the root `requirements.txt` is the only dependency list. `python-ldap` compiles
+  against the OpenLDAP client headers (`lber.h`), which the host must provide.
 - Checks: `python manage.py check` and `python manage.py makemigrations --check --dry-run`.
 - Tests: `python manage.py test --noinput` (`PDA_ENV=development`, plus a dummy
   `PDA_POWERDNS_API_URL` and `PDA_POWERDNS_API_KEY`, because importing the views builds a
